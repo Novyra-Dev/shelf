@@ -41,6 +41,8 @@ fun SettingsScreen(store: BookStore, onBack: () -> Unit) {
     val ctx = LocalContext.current
     var awake by remember { mutableStateOf(store.keepAwake) }
     var theme by remember { mutableStateOf(store.epubTheme) }
+    var defaultRtl by remember { mutableStateOf(store.defaultRtl) }
+    var swapTaps by remember { mutableStateOf(store.swapTaps) }
     val version = remember {
         try {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
@@ -84,6 +86,41 @@ fun SettingsScreen(store: BookStore, onBack: () -> Unit) {
                         )
                     }
                     Switch(checked = awake, onCheckedChange = { awake = it; store.keepAwake = it })
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(stringResource(R.string.swap_taps), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            stringResource(R.string.swap_taps_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = swapTaps, onCheckedChange = { swapTaps = it; store.swapTaps = it })
+                }
+
+                Text(
+                    stringResource(R.string.default_direction),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+                listOf(false to R.string.dir_ltr, true to R.string.dir_rtl).forEach { (rtl, res) ->
+                    Row(
+                        Modifier.fillMaxWidth().selectable(
+                            selected = defaultRtl == rtl,
+                            onClick = { defaultRtl = rtl; store.defaultRtl = rtl },
+                            role = Role.RadioButton,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = defaultRtl == rtl, onClick = null, modifier = Modifier.padding(12.dp))
+                        Text(stringResource(res))
+                    }
                 }
 
                 Text(

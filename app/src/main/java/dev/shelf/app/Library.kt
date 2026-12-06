@@ -1,24 +1,31 @@
 package dev.shelf.app
 
+import androidx.activity.compose.BackHandler
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.MoreVert
@@ -29,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,10 +72,17 @@ fun LibraryScreen(
     books: List<Book>,
     store: BookStore,
     importing: Boolean,
+    series: String?,
+    onSeries: (String?) -> Unit,
     onAdd: () -> Unit,
     onSettings: () -> Unit,
     onOpen: (Book) -> Unit,
     onRename: (Book, String) -> Unit,
+    onSetSeries: (Book, String) -> Unit,
+    onRenameSeries: (String, String) -> Unit,
+    onUngroup: (String) -> Unit,
+    onAutoGroup: () -> Unit,
+    onSetRead: (Book, Boolean) -> Unit,
     onDelete: (Book) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -76,20 +91,55 @@ fun LibraryScreen(
     var menuFor by remember { mutableStateOf<Book?>(null) }
     var renameFor by remember { mutableStateOf<Book?>(null) }
     var deleteFor by remember { mutableStateOf<Book?>(null) }
+    var detailsFor by remember { mutableStateOf<Book?>(null) }
+    var seriesFor by remember { mutableStateOf<Book?>(null) }
+    var seriesMenuFor by remember { mutableStateOf<String?>(null) }
+    var renameSeries by remember { mutableStateOf<String?>(null) }
+    var group by rememberSaveable { mutableStateOf(-1) }
 
-    val shown = remember(books, query, sort) {
-        val f = books.filter { it.title.contains(query.trim(), ignoreCase = true) }
-        when (sort) {
-            1 -> f.sortedWith(Comparator { a, b -> naturalCompare(a.title, b.title) })
-            2 -> f.sortedByDescending { it.added }
-            else -> f.sortedByDescending { it.opened }
+    // The open series, or null when it is gone (all its books were deleted or ungrouped).
+    val inSeries = series?.takeIf { s -> books.any { it.series == s } }
+    BackHandler(enabled = inSeries != null) { onSeries(null) }
+
+    // Groups that have at least one book. A filter whose books are all gone falls back to "All".
+    val present = remember(books) { books.map { kindGroup(it.kind) }.toSet() }
+    val active = if (group in present) group else -1
+
+    val tiles = remember(books, query, sort, active, inSeries) {
+        val q = query.trim()
+        val f = books.filter {
+            (inSeries != null || active < 0 || kindGroup(it.kind) == active) &&
+                (q.isEmpty() || it.title.contains(q, ignoreCase = true) || it.series.contains(q, ignoreCase = true))
+        }
+        val byTitle = Comparator<Book> { a, b -> naturalCompare(a.title, b.title) }
+        if (inSeries != null) {
+            f.filter { it.series == inSeries }.sortedWith(byTitle).map { Tile("b${it.id}", it.title, it, null) }
+        } else {
+            val out = ArrayList<Tile>()
+            f.filter { it.series.isEmpty() }.forEach { out.add(Tile("b${it.id}", it.title, it, null)) }
+            f.filter { it.series.isNotEmpty() }.groupBy { it.series }.forEach { (name, vols) ->
+                val sorted = vols.sortedWith(byTitle)
+                out.add(Tile("s$name", name, sorted.first(), sorted))
+            }
+            when (sort) {
+                1 -> out.sortedWith(Comparator { a, b -> naturalCompare(a.title, b.title) })
+                2 -> out.sortedByDescending { t -> t.series?.maxOf { it.added } ?: t.book.added }
+                else -> out.sortedByDescending { t -> t.series?.maxOf { it.opened } ?: t.book.opened }
+            }
         }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.app_name)) },
+                title = { Text(inSeries ?: stringResource(R.string.app_name), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    if (inSeries != null) {
+                        IconButton(onClick = { onSeries(null) }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+                        }
+                    }
+                },
                 actions = {
                     IconButton(onClick = onSettings) {
                         Icon(Icons.Default.Settings, stringResource(R.string.settings))
@@ -106,6 +156,12 @@ fun LibraryScreen(
                                         onClick = { sort = i; store.sortMode = i; sortMenu = false },
                                     )
                                 }
+                            if (inSeries == null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.auto_group)) },
+                                    onClick = { sortMenu = false; onAutoGroup() },
+                                )
+                            }
                         }
                     }
                 },
@@ -154,6 +210,28 @@ fun LibraryScreen(
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 )
+                if (inSeries == null && present.size > 1) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = active == -1,
+                            onClick = { group = -1 },
+                            label = { Text(stringResource(R.string.filter_all)) },
+                        )
+                        listOf(0 to R.string.filter_comics, 1 to R.string.filter_pdf, 2 to R.string.filter_books)
+                            .forEach { (g, res) ->
+                                if (g in present) {
+                                    FilterChip(
+                                        selected = active == g,
+                                        onClick = { group = g },
+                                        label = { Text(stringResource(res)) },
+                                    )
+                                }
+                            }
+                    }
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(112.dp),
                     contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 88.dp),
@@ -161,29 +239,38 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(shown, key = { it.id }) { b ->
-                        val progress = if (b.pages > 1) (b.last + 1f) / b.pages else 0f
-                        Column(Modifier.combinedClickable(onClick = { onOpen(b) }, onLongClick = { menuFor = b })) {
-                            Box(
-                                Modifier.fillMaxWidth()
-                                    .aspectRatio(2f / 3f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                            ) {
-                                Cover(b, store)
-                                if (b.last > 0) {
-                                    LinearProgressIndicator(
-                                        progress = { progress },
-                                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                                    )
-                                }
-                            }
-                            Text(
-                                b.title,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(top = 4.dp),
+                    items(tiles, key = { it.key }) { t ->
+                        val vols = t.series
+                        if (vols == null) {
+                            val b = t.book
+                            val finished = isFinished(b.last, b.pages)
+                            TileCard(
+                                cover = b,
+                                store = store,
+                                title = b.title,
+                                subtitle = if (b.last > 0 && !finished) {
+                                    stringResource(R.string.percent_fmt, readPercent(b.last, b.pages))
+                                } else null,
+                                finished = finished,
+                                progress = if (b.pages > 1 && b.last > 0) (b.last + 1f) / b.pages else 0f,
+                                onClick = { onOpen(b) },
+                                onLongClick = { menuFor = b },
+                            )
+                        } else {
+                            val done = vols.count { isFinished(it.last, it.pages) }
+                            TileCard(
+                                cover = t.book,
+                                store = store,
+                                title = t.title,
+                                subtitle = if (done > 0) {
+                                    stringResource(R.string.series_volumes_read, vols.size, done)
+                                } else {
+                                    stringResource(R.string.series_volumes, vols.size)
+                                },
+                                finished = done == vols.size,
+                                progress = done.toFloat() / vols.size,
+                                onClick = { onSeries(t.title) },
+                                onLongClick = { seriesMenuFor = t.title },
                             )
                         }
                     }
@@ -198,6 +285,21 @@ fun LibraryScreen(
             title = { Text(b.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
+                    if (!isFinished(b.last, b.pages)) {
+                        TextButton(onClick = { onSetRead(b, true); menuFor = null }) { Text(stringResource(R.string.mark_read)) }
+                    }
+                    if (b.last > 0) {
+                        TextButton(onClick = { onSetRead(b, false); menuFor = null }) { Text(stringResource(R.string.mark_unread)) }
+                    }
+                    TextButton(onClick = { seriesFor = b; menuFor = null }) {
+                        Text(stringResource(if (b.series.isEmpty()) R.string.add_to_series else R.string.change_series))
+                    }
+                    if (b.series.isNotEmpty()) {
+                        TextButton(onClick = { onSetSeries(b, ""); menuFor = null }) {
+                            Text(stringResource(R.string.remove_from_series))
+                        }
+                    }
+                    TextButton(onClick = { detailsFor = b; menuFor = null }) { Text(stringResource(R.string.details)) }
                     TextButton(onClick = { renameFor = b; menuFor = null }) { Text(stringResource(R.string.rename)) }
                     TextButton(onClick = { deleteFor = b; menuFor = null }) { Text(stringResource(R.string.delete)) }
                 }
@@ -235,6 +337,116 @@ fun LibraryScreen(
             dismissButton = { TextButton(onClick = { deleteFor = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
+
+    seriesMenuFor?.let { name ->
+        AlertDialog(
+            onDismissRequest = { seriesMenuFor = null },
+            title = { Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    TextButton(onClick = { renameSeries = name; seriesMenuFor = null }) {
+                        Text(stringResource(R.string.rename_series))
+                    }
+                    TextButton(onClick = { onUngroup(name); seriesMenuFor = null }) { Text(stringResource(R.string.ungroup)) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { seriesMenuFor = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    renameSeries?.let { old ->
+        var name by remember(old) { mutableStateOf(old) }
+        AlertDialog(
+            onDismissRequest = { renameSeries = null },
+            title = { Text(stringResource(R.string.rename_series)) },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val n = name.trim()
+                        if (n.isNotEmpty() && n != old) {
+                            onRenameSeries(old, n)
+                            if (inSeries == old) onSeries(n)
+                        }
+                        renameSeries = null
+                    },
+                ) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = { TextButton(onClick = { renameSeries = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    seriesFor?.let { b ->
+        var name by remember(b.id) { mutableStateOf(b.series.ifEmpty { seriesGuess(b.title) ?: "" }) }
+        val names = remember(books) {
+            books.map { it.series }.filter { it.isNotEmpty() }.distinct()
+                .sortedWith(Comparator { x, y -> naturalCompare(x, y) })
+        }
+        AlertDialog(
+            onDismissRequest = { seriesFor = null },
+            title = { Text(stringResource(R.string.add_to_series)) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.series_name)) },
+                    )
+                    if (names.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.existing_series),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                        Column(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
+                            names.forEach { n ->
+                                TextButton(onClick = { name = n }) { Text(n, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (name.isNotBlank()) onSetSeries(b, name.trim())
+                        seriesFor = null
+                    },
+                ) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = { TextButton(onClick = { seriesFor = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    detailsFor?.let { b ->
+        val size = remember(b.id) { store.fileOf(b).length() }
+        val fmt = remember {
+            java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+        }
+        AlertDialog(
+            onDismissRequest = { detailsFor = null },
+            title = { Text(b.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.detail_type, b.kind.uppercase()))
+                    if (b.series.isNotEmpty()) Text(stringResource(R.string.detail_series, b.series))
+                    Text(
+                        stringResource(
+                            if (kindGroup(b.kind) == 2) R.string.detail_chapters else R.string.detail_pages,
+                            b.pages,
+                        ),
+                    )
+                    Text(stringResource(R.string.detail_size, formatFileSize(size)))
+                    Text(stringResource(R.string.detail_progress, readPercent(b.last, b.pages)))
+                    Text(stringResource(R.string.detail_added, fmt.format(java.util.Date(b.added))))
+                    Text(stringResource(R.string.detail_opened, fmt.format(java.util.Date(b.opened))))
+                }
+            },
+            confirmButton = { TextButton(onClick = { detailsFor = null }) { Text(stringResource(R.string.close)) } },
+        )
+    }
 }
 
 @Composable
@@ -254,6 +466,66 @@ private fun Cover(book: Book, store: BookStore) {
     } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(book.kind.uppercase(), style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+/** One cell of the library grid: a single book, or a series (then [series] holds its volumes in reading order). */
+private class Tile(val key: String, val title: String, val book: Book, val series: List<Book>?)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TileCard(
+    cover: Book,
+    store: BookStore,
+    title: String,
+    subtitle: String?,
+    finished: Boolean,
+    progress: Float,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
+        Box(
+            Modifier.fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            Cover(cover, store)
+            if (finished) {
+                Text(
+                    stringResource(R.string.finished),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            if (progress > 0f) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                )
+            }
+        }
+        Text(
+            title,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

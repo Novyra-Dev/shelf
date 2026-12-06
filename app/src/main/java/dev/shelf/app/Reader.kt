@@ -134,6 +134,8 @@ private fun ReaderContent(
 
     var awake by remember { mutableStateOf(store.keepAwake) }
     ImmersiveMode(ui, awake)
+    // Read once when the book opens: the setting can only be changed outside the reader.
+    val swapTaps = remember { store.swapTaps }
 
     // Save progress and warm the neighbouring pages.
     LaunchedEffect(pager) {
@@ -172,8 +174,8 @@ private fun ReaderContent(
                     onTap = { f ->
                         when {
                             zoomed -> ui = !ui
-                            f < 0.3f -> step(-1)
-                            f > 0.7f -> step(1)
+                            f < 0.3f -> step(if (swapTaps) 1 else -1)
+                            f > 0.7f -> step(if (swapTaps) -1 else 1)
                             else -> ui = !ui
                         }
                     },

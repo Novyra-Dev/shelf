@@ -90,6 +90,8 @@ fun ShelfApp(store: BookStore, incoming: MutableState<List<Uri>>) {
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var importing by remember { mutableStateOf(0) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    // The series open in the library. It lives here so it is still open after leaving a book.
+    var openSeries by rememberSaveable { mutableStateOf<String?>(null) }
 
     /** Updates the list. Progress updates are written later (now = false), everything else at once. */
     fun commit(list: List<Book>, now: Boolean = true) {
@@ -164,6 +166,31 @@ fun ShelfApp(store: BookStore, incoming: MutableState<List<Uri>>) {
                 openId = b.id
             },
             onRename = { b, name -> commit(books.map { if (it.id == b.id) it.copy(title = name) else it }) },
+            series = openSeries,
+            onSeries = { openSeries = it },
+            onSetSeries = { b, name ->
+                // A name that matches an existing series (ignoring case) joins that series.
+                val canon = books.map { it.series }.firstOrNull { it.isNotEmpty() && it.equals(name, ignoreCase = true) } ?: name
+                commit(books.map { if (it.id == b.id) it.copy(series = canon) else it })
+            },
+            onRenameSeries = { old, new -> commit(books.map { if (it.series == old) it.copy(series = new) else it }) },
+            onUngroup = { name -> commit(books.map { if (it.series == name) it.copy(series = "") else it }) },
+            onAutoGroup = {
+                val loose = books.filter { it.series.isEmpty() }
+                val existing = books.map { it.series }.filter { it.isNotEmpty() }.distinct()
+                val names = autoSeries(loose.map { it.title }, existing)
+                val assign = HashMap<Long, String>()
+                loose.forEachIndexed { i, b -> names[i]?.let { assign[b.id] = it } }
+                if (assign.isEmpty()) {
+                    Toast.makeText(ctx, ctx.getString(R.string.auto_group_none), Toast.LENGTH_SHORT).show()
+                } else {
+                    commit(books.map { b -> assign[b.id]?.let { b.copy(series = it) } ?: b })
+                    Toast.makeText(ctx, ctx.getString(R.string.auto_group_done, assign.size), Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSetRead = { b, read ->
+                commit(books.map { if (it.id == b.id) it.copy(last = if (read) maxOf(it.pages - 1, 0) else 0, pos = 0f) else it })
+            },
             onDelete = { b ->
                 store.remove(b)
                 commit(books.filter { it.id != b.id })

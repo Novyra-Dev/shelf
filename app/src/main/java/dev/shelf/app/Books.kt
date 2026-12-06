@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStream
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
@@ -34,13 +35,14 @@ data class Book(
     val id: Long,
     val title: String,
     val file: String,
-    val kind: String, // "cbz", "cbr", "cb7", "cbt", "pdf", "epub", "fb2" or "txt"
+    val kind: String, // "cbz", "cbr", "cb7", "cbt", "pdf", "epub", "fb2", "fbz" or "txt"
     val pages: Int,
     val last: Int = 0,
     val rtl: Boolean = false,
     val added: Long = 0L,
     val opened: Long = 0L,
     val pos: Float = 0f, // scroll position inside the current chapter (EPUB only), 0..1
+    val series: String = "", // name of the series this book belongs to, empty when it stands alone
 )
 
 interface PageSource {
@@ -181,13 +183,31 @@ class SevenZSource(file: File) : PageSource {
     }
 }
 
-/** CBT reader (tar). A tar has no index, so a page is found by walking the headers from the start. */
+/** Opens a tar stream. A gzip-compressed tar (CBT.GZ, TAR.GZ, TGZ) is found by its signature and unpacked on the fly. */
+private fun openTar(file: File): TarArchiveInputStream {
+    val gz = isGzipSignature(headBytes(file))
+    val raw = BufferedInputStream(file.inputStream())
+    val stream: InputStream = if (gz) {
+        try {
+            BufferedInputStream(GZIPInputStream(raw, 64 * 1024))
+        } catch (e: Exception) {
+            raw.close()
+            throw e
+        }
+    } else raw
+    return TarArchiveInputStream(stream)
+}
+
+/**
+ * CBT reader (tar, plain or gzip-compressed). A tar has no index, so a page is found by walking the headers
+ * from the start. For a gzip tar this also means unpacking everything before the page, so it is slower.
+ */
 class TarSource(private val file: File) : PageSource {
     private val names: List<String> = scan()
 
     private fun scan(): List<String> {
         val out = ArrayList<String>()
-        TarArchiveInputStream(BufferedInputStream(file.inputStream())).use { tis ->
+        openTar(file).use { tis ->
             while (true) {
                 val e = tis.nextEntry ?: break
                 if (!e.isDirectory && isPageEntry(e.name)) out.add(e.name)
@@ -201,7 +221,7 @@ class TarSource(private val file: File) : PageSource {
 
     override fun render(index: Int, targetWidth: Int): Bitmap? {
         val name = names.getOrNull(index) ?: return null
-        TarArchiveInputStream(BufferedInputStream(file.inputStream())).use { tis ->
+        openTar(file).use { tis ->
             while (true) {
                 val e = tis.nextEntry ?: break
                 if (e.name == name && !e.isDirectory) {
@@ -255,6 +275,7 @@ fun openSource(file: File, kind: String): PageSource? = try {
         "pdf" -> PdfSource(file)
         "epub" -> EpubSource(file)
         "fb2" -> openFb2(file)
+        "fbz" -> openFbz(file)
         "txt" -> openTxt(file)
         "cbt" -> TarSource(file)
         else -> {
@@ -330,6 +351,16 @@ class BookStore(private val ctx: Context) {
         get() = prefs.getBoolean("keep_awake", true)
         set(v) { prefs.edit().putBoolean("keep_awake", v).apply() }
 
+    /** Reading direction given to newly added comics (true = right to left, as for manga). */
+    var defaultRtl: Boolean
+        get() = prefs.getBoolean("default_rtl", false)
+        set(v) { prefs.edit().putBoolean("default_rtl", v).apply() }
+
+    /** Swaps the left and right tap zones of the comic and PDF reader. */
+    var swapTaps: Boolean
+        get() = prefs.getBoolean("swap_taps", false)
+        set(v) { prefs.edit().putBoolean("swap_taps", v).apply() }
+
     var sortMode: Int
         get() = prefs.getInt("sort_mode", 0)
         set(v) { prefs.edit().putInt("sort_mode", v).apply() }
@@ -352,6 +383,7 @@ class BookStore(private val ctx: Context) {
                 added = o.optLong("added", 0L),
                 opened = o.optLong("opened", 0L),
                 pos = o.optDouble("pos", 0.0).toFloat(),
+                series = o.optString("series", ""),
             )
         }
     } catch (e: Exception) {
@@ -369,6 +401,7 @@ class BookStore(private val ctx: Context) {
                     .put("id", b.id).put("title", b.title).put("file", b.file).put("kind", b.kind)
                     .put("pages", b.pages).put("last", b.last).put("rtl", b.rtl)
                     .put("added", b.added).put("opened", b.opened).put("pos", b.pos.toDouble())
+                    .put("series", b.series)
             )
         }
         prefs.edit().putString("books", arr.toString()).apply()
@@ -431,7 +464,7 @@ class BookStore(private val ctx: Context) {
                 }
                 val now = System.currentTimeMillis()
                 val title = source.title?.trim()?.takeIf { it.isNotEmpty() } ?: titleFromFileName(name)
-                return Book(id, title, fileName, kind, source.count, 0, false, now, now)
+                return Book(id, title, fileName, kind, source.count, 0, kindGroup(kind) == 0 && defaultRtl, now, now)
             } finally {
                 source.close()
             }

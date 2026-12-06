@@ -7,13 +7,15 @@ import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
 
 private const val MAX_TEXT_BYTES = 40L * 1024 * 1024
 private const val FB2_SPLIT_CHARS = 30_000
 
 /**
- * A book kept in memory as HTML chapters, with optional images. Used for TXT and FB2.
+ * A book kept in memory as HTML chapters, with optional images. Used for TXT, FB2 and FB2.ZIP.
  * Chapter paths look like "c/0.html" and image paths like "img/<id>".
  */
 class MemoryBookSource(
@@ -60,11 +62,47 @@ fun openTxt(file: File): PageSource {
 /** Opens an FB2 file as a book. Throws when it cannot be read. */
 fun openFb2(file: File): PageSource {
     val r = (try {
-        parseFb2(file)
+        if (file.length() > MAX_TEXT_BYTES) null else file.inputStream().use { parseFb2(it) }
     } catch (e: Exception) {
         null
     }) ?: throw IllegalArgumentException("Not a readable FB2 file")
     return MemoryBookSource(r.chapters, r.images, r.types, r.title?.takeIf { it.isNotEmpty() }, r.cover)
+}
+
+/** Opens a zipped FB2 book (.fb2.zip or .fbz): the first .fb2 file inside the zip is the book. */
+fun openFbz(file: File): PageSource {
+    val result = (try {
+        openZip(file).use { zip ->
+            val entry = zip.entries().toList().firstOrNull { !it.isDirectory && isFb2Entry(it.name) }
+                ?: return@use null
+            if (entry.size > MAX_TEXT_BYTES) return@use null
+            // The size in a zip header can be wrong, so the stream is capped as well.
+            zip.getInputStream(entry).use { parseFb2(LimitedInputStream(it, MAX_TEXT_BYTES)) }
+        }
+    } catch (e: Exception) {
+        null
+    }) ?: throw IllegalArgumentException("Not a readable FB2 zip")
+    return MemoryBookSource(result.chapters, result.images, result.types, result.title?.takeIf { it.isNotEmpty() }, result.cover)
+}
+
+/** Fails with an IOException once more than limit bytes have been read. */
+private class LimitedInputStream(input: InputStream, private val limit: Long) : FilterInputStream(input) {
+    private var total = 0L
+
+    override fun read(): Int {
+        val b = super.read()
+        if (b >= 0 && ++total > limit) throw IOException("Too large")
+        return b
+    }
+
+    override fun read(buf: ByteArray, off: Int, len: Int): Int {
+        val n = super.read(buf, off, len)
+        if (n > 0) {
+            total += n
+            if (total > limit) throw IOException("Too large")
+        }
+        return n
+    }
 }
 
 private class Fb2Result(
@@ -129,11 +167,10 @@ private fun fbText(p: XmlPullParser): String {
 }
 
 /**
- * Reads an FB2 file. Each top level section of the first body becomes a chapter, and long ones are cut
+ * Reads an FB2 document from a stream. Each top level section of the first body becomes a chapter, and long ones are cut
  * at paragraph ends. Images come from the base64 binary elements.
  */
-private fun parseFb2(file: File): Fb2Result? {
-    if (file.length() > MAX_TEXT_BYTES) return null
+private fun parseFb2(input: InputStream): Fb2Result? {
     val chapters = ArrayList<String>()
     val images = HashMap<String, ByteArray>()
     val types = HashMap<String, String>()
@@ -155,7 +192,7 @@ private fun parseFb2(file: File): Fb2Result? {
         sb.setLength(0)
     }
 
-    file.inputStream().buffered().use { stream ->
+    input.buffered().use { stream ->
         val p = Xml.newPullParser()
         p.setInput(stream, null)
         var ev = p.eventType

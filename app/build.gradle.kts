@@ -9,7 +9,7 @@ android {
     defaultConfig {
         applicationId = "dev.shelf.app"
         minSdk = 26; targetSdk = 35
-        versionCode = 9; versionName = "0.7.0"
+        versionCode = 12; versionName = "0.10.0"
     }
     // Optional fixed signing key (same env names Stash uses), so new builds update over old ones.
     val keyFile = System.getenv("KEYSTORE_FILE")

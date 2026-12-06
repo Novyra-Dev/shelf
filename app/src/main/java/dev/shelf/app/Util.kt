@@ -4,6 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.util.Locale
 
 private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
 
@@ -46,13 +47,24 @@ fun naturalCompare(a: String, b: String): Int {
 }
 
 fun titleFromFileName(name: String): String {
-    val dot = name.lastIndexOf('.')
+    // Drop a double extension such as ".fb2.zip" or ".tar.gz" as a whole.
+    val lower = name.lowercase()
+    val double = listOf(".fb2.zip", ".tar.gz", ".cbt.gz").firstOrNull { lower.endsWith(it) }
+    val dot = if (double != null) name.length - double.length else name.lastIndexOf('.')
     val base = if (dot > 0) name.substring(0, dot) else name
     return base.replace('_', ' ').trim().ifEmpty { name }
 }
 
-fun kindFromName(name: String): String? =
-    when (name.substringAfterLast('.', "").lowercase()) {
+fun kindFromName(name: String): String? {
+    val lower = name.lowercase()
+    // Double extensions first: "book.fb2.zip" must not be taken for a comic zip.
+    if (lower.endsWith(".fb2.zip") || lower.endsWith(".fbz")) return "fbz"
+    if (lower.endsWith(".tar.gz") || lower.endsWith(".cbt.gz") || lower.endsWith(".tgz")) return "cbt"
+    return kindFromExtension(lower.substringAfterLast('.', ""))
+}
+
+private fun kindFromExtension(ext: String): String? =
+    when (ext) {
         "cbz", "zip" -> "cbz"
         "cbr", "rar" -> "cbr"
         "cb7", "7z" -> "cb7"
@@ -121,6 +133,18 @@ fun isRarSignature(b: ByteArray): Boolean =
 fun is7zSignature(b: ByteArray): Boolean =
     b.size >= 6 && b[0] == 0x37.toByte() && b[1] == 0x7A.toByte() && b[2] == 0xBC.toByte() &&
         b[3] == 0xAF.toByte() && b[4] == 0x27.toByte() && b[5] == 0x1C.toByte()
+
+/** True when the first bytes are the gzip signature (1F 8B). Used so a gzip tar opens whatever its extension. */
+fun isGzipSignature(b: ByteArray): Boolean =
+    b.size >= 2 && b[0] == 0x1F.toByte() && b[1] == 0x8B.toByte()
+
+/** True for an entry name that is an FB2 book inside a zip (skips folders and __MACOSX junk). */
+fun isFb2Entry(name: String): Boolean {
+    val n = name.replace('\\', '/')
+    if (n.endsWith("/") || n.startsWith("__MACOSX/") || n.contains("/__MACOSX/")) return false
+    val base = n.substringAfterLast('/')
+    return !base.startsWith(".") && base.lowercase().endsWith(".fb2")
+}
 
 /** Like calcSampleSize, but also keeps the decoded bitmap under maxPixels, so it can always be drawn. */
 fun calcSampleSizeCapped(srcWidth: Int, srcHeight: Int, targetWidth: Int, maxPixels: Long = 16_000_000L): Int {
@@ -228,4 +252,65 @@ fun txtChapters(text: String, maxChars: Int = 12_000): List<String> {
     }
     if (sb.isNotEmpty()) chapters.add(htmlDocument(sb.toString()))
     return chapters
+}
+
+/** Library group of a book kind: 0 = comics, 1 = PDF, 2 = books (EPUB, FB2, FBZ, TXT). */
+fun kindGroup(kind: String): Int = when (kind) {
+    "cbz", "cbr", "cb7", "cbt" -> 0
+    "pdf" -> 1
+    else -> 2
+}
+
+/** True when the last page (or chapter) has been reached. A one-page book never counts as finished. */
+fun isFinished(last: Int, pages: Int): Boolean = pages > 1 && last >= pages - 1
+
+/** Reading progress from 0 to 100. A book that is still on its first page is at 0. */
+fun readPercent(last: Int, pages: Int): Int =
+    if (pages <= 0 || last <= 0) 0 else ((last + 1) * 100 / pages).coerceIn(0, 100)
+
+/** File size as text: "512 B", "340 KB", "5.0 MB" or "1.25 GB". */
+fun formatFileSize(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+}
+
+private val TRAILING_TAGS = Regex("""(\s*[(\[][^)\]]*[)\]])+$""")
+private val TRAILING_NUMBER = Regex(
+    """^(.+?)[\s._,:-]*(?:(?:volume|vol|tome|book|part|pt|chapter|ch|episode|ep|v|#)\.?\s*)?\d+(?:\.\d+)?$""",
+    RegexOption.IGNORE_CASE,
+)
+private val TRAILING_SEPARATORS = Regex("""[\s._,:-]+$""")
+
+/**
+ * Guesses the series name from a title by dropping a trailing volume number and tags such as "(Digital)".
+ * "One Piece - Vol. 03" gives "One Piece". Returns null when the title has no trailing number.
+ */
+fun seriesGuess(title: String): String? {
+    val s = title.trim().replace(TRAILING_TAGS, "").trim()
+    val m = TRAILING_NUMBER.matchEntire(s) ?: return null
+    val base = m.groupValues[1].replace(TRAILING_SEPARATORS, "").trim()
+    return base.takeIf { it.length >= 2 }
+}
+
+/**
+ * Series names for books that are not in a series yet, in the same order as titles (null = leave alone).
+ * A title joins an existing series with the same name (ignoring case), or a new series when at least two
+ * titles give the same guess.
+ */
+fun autoSeries(titles: List<String>, existing: Collection<String>): List<String?> {
+    val guesses = titles.map { seriesGuess(it) }
+    val known = HashMap<String, String>()
+    existing.forEach { known.putIfAbsent(it.lowercase(), it) }
+    val counts = HashMap<String, Int>()
+    guesses.forEach { g -> if (g != null) counts[g.lowercase()] = (counts[g.lowercase()] ?: 0) + 1 }
+    val spelling = HashMap<String, String>()
+    return guesses.map { g ->
+        if (g == null) return@map null
+        val k = g.lowercase()
+        known[k] ?: if ((counts[k] ?: 0) >= 2) spelling.getOrPut(k) { g } else null
+    }
 }

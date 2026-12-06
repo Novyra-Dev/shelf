@@ -110,6 +110,14 @@ class UtilTest {
         assertEquals("cbt", kindFromName("a.tar"))
         assertEquals("fb2", kindFromName("a.fb2"))
         assertEquals("txt", kindFromName("a.TXT"))
+        assertEquals("fbz", kindFromName("Book.fb2.zip"))
+        assertEquals("fbz", kindFromName("Book.FB2.ZIP"))
+        assertEquals("fbz", kindFromName("Book.fbz"))
+        assertEquals("cbz", kindFromName("Book.zip"))
+        assertEquals("cbt", kindFromName("a.tar.gz"))
+        assertEquals("cbt", kindFromName("a.CBT.GZ"))
+        assertEquals("cbt", kindFromName("a.tgz"))
+        assertNull(kindFromName("a.gz"))
     }
 
     @Test
@@ -144,5 +152,113 @@ class UtilTest {
         assertEquals(3, small.size)
         assertTrue(small[0].contains("aaa") && !small[0].contains("bbb"))
         assertTrue(small[0].contains("</head>"))
+    }
+
+    @Test
+    fun gzipSignatureIsDetected() {
+        assertTrue(isGzipSignature(byteArrayOf(0x1F, 0x8B.toByte(), 0x08)))
+        assertFalse(isGzipSignature(byteArrayOf(0x1F)))
+        assertFalse(isGzipSignature(byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
+    }
+
+    @Test
+    fun fb2EntriesInsideZip() {
+        assertTrue(isFb2Entry("book.fb2"))
+        assertTrue(isFb2Entry("dir/Book.FB2"))
+        assertFalse(isFb2Entry("dir/"))
+        assertFalse(isFb2Entry("__MACOSX/._book.fb2"))
+        assertFalse(isFb2Entry(".hidden.fb2"))
+        assertFalse(isFb2Entry("cover.jpg"))
+    }
+
+    @Test
+    fun titleDropsDoubleExtensions() {
+        assertEquals("My Book", titleFromFileName("My_Book.fb2.zip"))
+        assertEquals("Vol 1", titleFromFileName("Vol_1.tar.gz"))
+        assertEquals("Vol 2", titleFromFileName("Vol_2.CBT.GZ"))
+        assertEquals("Vol 3", titleFromFileName("Vol_3.cbz"))
+    }
+
+    @Test
+    fun kindGroups() {
+        assertEquals(0, kindGroup("cbz"))
+        assertEquals(0, kindGroup("cbr"))
+        assertEquals(0, kindGroup("cb7"))
+        assertEquals(0, kindGroup("cbt"))
+        assertEquals(1, kindGroup("pdf"))
+        assertEquals(2, kindGroup("epub"))
+        assertEquals(2, kindGroup("fb2"))
+        assertEquals(2, kindGroup("fbz"))
+        assertEquals(2, kindGroup("txt"))
+    }
+
+    @Test
+    fun finishedAndPercent() {
+        assertFalse(isFinished(0, 1))
+        assertFalse(isFinished(0, 10))
+        assertFalse(isFinished(8, 10))
+        assertTrue(isFinished(9, 10))
+        assertTrue(isFinished(12, 10))
+        assertEquals(0, readPercent(0, 10))
+        assertEquals(0, readPercent(3, 0))
+        assertEquals(50, readPercent(4, 10))
+        assertEquals(100, readPercent(9, 10))
+        assertEquals(100, readPercent(20, 10))
+    }
+
+    @Test
+    fun fileSizeText() {
+        assertEquals("0 B", formatFileSize(0))
+        assertEquals("512 B", formatFileSize(512))
+        assertEquals("2 KB", formatFileSize(2048))
+        assertEquals("5.0 MB", formatFileSize(5L * 1024 * 1024))
+        assertEquals("1.50 GB", formatFileSize(1536L * 1024 * 1024))
+    }
+
+    @Test
+    fun seriesGuessDropsVolumeNumbers() {
+        assertEquals("One Piece", seriesGuess("One Piece 01"))
+        assertEquals("One Piece", seriesGuess("One_Piece - Vol. 3".replace('_', ' ')))
+        assertEquals("One Piece", seriesGuess("One Piece v03"))
+        assertEquals("One Piece", seriesGuess("One Piece Vol 3"))
+        assertEquals("One Piece", seriesGuess("One Piece #12"))
+        assertEquals("One Piece", seriesGuess("One Piece, Volume 2"))
+        assertEquals("One Piece", seriesGuess("One Piece Tome 4"))
+        assertEquals("Dr. Stone", seriesGuess("Dr. Stone 05"))
+        assertEquals("Naruto", seriesGuess("Naruto 1.5"))
+        assertEquals("Fullmetal Alchemist", seriesGuess("Fullmetal Alchemist - 27"))
+        assertEquals("My Hero Academia", seriesGuess("My Hero Academia Chapter 100"))
+    }
+
+    @Test
+    fun seriesGuessIgnoresTrailingTags() {
+        assertEquals("Berserk", seriesGuess("Berserk 12 (Digital)"))
+        assertEquals("Berserk", seriesGuess("Berserk 13 (Digital) [Group]"))
+    }
+
+    @Test
+    fun seriesGuessNeedsANameAndANumber() {
+        assertNull(seriesGuess("Naruto"))
+        assertNull(seriesGuess("123"))
+        assertNull(seriesGuess("A 1"))
+        assertNull(seriesGuess(""))
+    }
+
+    @Test
+    fun autoSeriesGroupsMatchingNames() {
+        val titles = listOf("One Piece 01", "One Piece 02", "Naruto 1", "Bleach")
+        assertEquals(listOf("One Piece", "One Piece", null, null), autoSeries(titles, emptyList()))
+    }
+
+    @Test
+    fun autoSeriesJoinsAnExistingSeriesEvenForOneBook() {
+        val titles = listOf("One Piece 01", "Naruto 1", "Bleach")
+        assertEquals(listOf(null, "naruto", null), autoSeries(titles, listOf("naruto")))
+    }
+
+    @Test
+    fun autoSeriesIgnoresCaseAndKeepsTheFirstSpelling() {
+        val titles = listOf("one piece 1", "One Piece 2")
+        assertEquals(listOf("one piece", "one piece"), autoSeries(titles, emptyList()))
     }
 }
