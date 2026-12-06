@@ -1,0 +1,449 @@
+package dev.shelf.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.util.LruCache
+import com.github.junrar.Archive
+import com.github.junrar.rarfile.FileHeader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.InputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
+
+data class Book(
+    val id: Long,
+    val title: String,
+    val file: String,
+    val kind: String, // "cbz", "cbr", "cb7", "cbt", "pdf", "epub", "fb2" or "txt"
+    val pages: Int,
+    val last: Int = 0,
+    val rtl: Boolean = false,
+    val added: Long = 0L,
+    val opened: Long = 0L,
+    val pos: Float = 0f, // scroll position inside the current chapter (EPUB only), 0..1
+)
+
+interface PageSource {
+    /** Pages for CBZ, CBR, CB7, CBT and PDF, chapters for EPUB, FB2 and TXT. */
+    val count: Int
+    val title: String? get() = null
+    fun render(index: Int, targetWidth: Int): Bitmap?
+    fun cover(width: Int): Bitmap? = render(0, width)
+    fun close()
+}
+
+/** A book shown as chapters in a WebView (EPUB, FB2, TXT). Paths are names inside the book, like "c/0.html". */
+interface ChapterSource : PageSource {
+    /** Chapter paths in reading order. */
+    val spine: List<String>
+
+    /** Media type of every file the WebView may ask for, by path. */
+    val mime: Map<String, String>
+
+    fun open(path: String): InputStream?
+}
+
+/** Decodes image bytes once, sampled down so the result is never too large to draw. */
+fun decodeBytes(bytes: ByteArray, targetWidth: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = calcSampleSizeCapped(bounds.outWidth, bounds.outHeight, targetWidth)
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
+
+fun decodeEntry(zip: ZipFile, entry: ZipEntry, targetWidth: Int): Bitmap? {
+    if (entry.size > MAX_ENTRY_BYTES) return null
+    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+    return decodeBytes(bytes, targetWidth)
+}
+
+private const val MAX_ENTRY_BYTES = 64L * 1024 * 1024
+
+/** Opens a zip. Archives made with a legacy file name encoding fall back to a single-byte charset. */
+fun openZip(file: File): ZipFile = try {
+    ZipFile(file)
+} catch (e: ZipException) {
+    ZipFile(file, Charsets.ISO_8859_1)
+}
+
+class CbzSource(file: File) : PageSource {
+    private val zip = openZip(file)
+    private val names: List<String> = try {
+        zip.entries().toList()
+            .filter { !it.isDirectory && isPageEntry(it.name) }
+            .map { it.name }
+            .sortedWith(Comparator { a, b -> naturalCompare(a, b) })
+    } catch (e: Exception) {
+        try { zip.close() } catch (ignored: Exception) {}
+        throw e
+    }
+
+    override val count: Int get() = names.size
+
+    override fun render(index: Int, targetWidth: Int): Bitmap? {
+        val name = names.getOrNull(index) ?: return null
+        val entry = zip.getEntry(name) ?: return null
+        return decodeEntry(zip, entry, targetWidth)
+    }
+
+    override fun close() {
+        try { zip.close() } catch (e: Exception) {}
+    }
+}
+
+/** CBR reader (RAR 4). Pages are extracted one at a time into memory. */
+class RarSource(file: File) : PageSource {
+    private val archive = Archive(file)
+    private fun nameOf(h: FileHeader): String = h.fileName.replace('\\', '/')
+    private val headers: List<FileHeader> = try {
+        archive.fileHeaders
+            .filter { !it.isDirectory && isPageEntry(nameOf(it)) }
+            .sortedWith(Comparator { a, b -> naturalCompare(nameOf(a), nameOf(b)) })
+    } catch (e: Exception) {
+        try { archive.close() } catch (ignored: Exception) {}
+        throw e
+    }
+
+    override val count: Int get() = headers.size
+
+    @Synchronized
+    override fun render(index: Int, targetWidth: Int): Bitmap? {
+        val h = headers.getOrNull(index) ?: return null
+        val out = ByteArrayOutputStream()
+        archive.extractFile(h, out)
+        return decodeBytes(out.toByteArray(), targetWidth)
+    }
+
+    @Synchronized
+    override fun close() {
+        try { archive.close() } catch (e: Exception) {}
+    }
+}
+
+private fun headBytes(file: File): ByteArray = try {
+    file.inputStream().use { s ->
+        val b = ByteArray(6)
+        val n = s.read(b)
+        if (n <= 0) ByteArray(0) else b.copyOf(n)
+    }
+} catch (e: Exception) {
+    ByteArray(0)
+}
+
+/** CB7 reader (7-Zip). Same approach as CBR: one page is read into memory and decoded. */
+class SevenZSource(file: File) : PageSource {
+    private val sz = SevenZFile(file)
+    private val entries: List<SevenZArchiveEntry> = try {
+        sz.entries
+            .filter { !it.isDirectory && isPageEntry(it.name) }
+            .sortedWith(Comparator { a, b -> naturalCompare(a.name, b.name) })
+    } catch (e: Exception) {
+        try { sz.close() } catch (ignored: Exception) {}
+        throw e
+    }
+
+    override val count: Int get() = entries.size
+
+    @Synchronized
+    override fun render(index: Int, targetWidth: Int): Bitmap? {
+        val e = entries.getOrNull(index) ?: return null
+        if (e.size > MAX_ENTRY_BYTES) return null
+        val bytes = sz.getInputStream(e).use { it.readBytes() }
+        return decodeBytes(bytes, targetWidth)
+    }
+
+    @Synchronized
+    override fun close() {
+        try { sz.close() } catch (e: Exception) {}
+    }
+}
+
+/** CBT reader (tar). A tar has no index, so a page is found by walking the headers from the start. */
+class TarSource(private val file: File) : PageSource {
+    private val names: List<String> = scan()
+
+    private fun scan(): List<String> {
+        val out = ArrayList<String>()
+        TarArchiveInputStream(BufferedInputStream(file.inputStream())).use { tis ->
+            while (true) {
+                val e = tis.nextEntry ?: break
+                if (!e.isDirectory && isPageEntry(e.name)) out.add(e.name)
+            }
+        }
+        out.sortWith(Comparator { a, b -> naturalCompare(a, b) })
+        return out
+    }
+
+    override val count: Int get() = names.size
+
+    override fun render(index: Int, targetWidth: Int): Bitmap? {
+        val name = names.getOrNull(index) ?: return null
+        TarArchiveInputStream(BufferedInputStream(file.inputStream())).use { tis ->
+            while (true) {
+                val e = tis.nextEntry ?: break
+                if (e.name == name && !e.isDirectory) {
+                    if (e.size > MAX_ENTRY_BYTES) return null
+                    return decodeBytes(tis.readBytes(), targetWidth)
+                }
+            }
+        }
+        return null
+    }
+
+    override fun close() {}
+}
+
+class PdfSource(file: File) : PageSource {
+    private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    private val renderer: PdfRenderer = try {
+        PdfRenderer(pfd)
+    } catch (e: Exception) {
+        pfd.close()
+        throw e
+    }
+
+    override val count: Int get() = renderer.pageCount
+
+    @Synchronized
+    override fun render(index: Int, targetWidth: Int): Bitmap? {
+        if (index < 0 || index >= renderer.pageCount) return null
+        val page = renderer.openPage(index)
+        try {
+            val w = targetWidth.coerceAtLeast(1)
+            val h = (page.height.toFloat() * w / page.width).toInt().coerceIn(1, 4096)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            return bmp
+        } finally {
+            page.close()
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        try { renderer.close() } catch (e: Exception) {}
+        try { pfd.close() } catch (e: Exception) {}
+    }
+}
+
+fun openSource(file: File, kind: String): PageSource? = try {
+    when (kind) {
+        "pdf" -> PdfSource(file)
+        "epub" -> EpubSource(file)
+        "fb2" -> openFb2(file)
+        "txt" -> openTxt(file)
+        "cbt" -> TarSource(file)
+        else -> {
+            // CBZ, CBR and CB7 are told apart by the file signature, not the extension.
+            val head = headBytes(file)
+            when {
+                isRarSignature(head) -> RarSource(file)
+                is7zSignature(head) -> SevenZSource(file)
+                else -> CbzSource(file)
+            }
+        }
+    }
+} catch (e: Exception) {
+    null
+}
+
+/**
+ * Decodes pages and keeps a few in memory. Two pages can decode at the same time.
+ * A page that is already cached is returned at once, without switching threads.
+ */
+class PageLoader(private val source: PageSource, private val width: Int) {
+    private val gate = Semaphore(2)
+    private val cache = object : LruCache<Int, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
+    }
+
+    suspend fun get(index: Int): Bitmap? {
+        cache.get(index)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            gate.withPermit {
+                cache.get(index) ?: try {
+                    source.render(index, width)?.also { cache.put(index, it) }
+                } catch (e: OutOfMemoryError) {
+                    cache.evictAll()
+                    null
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        }
+    }
+}
+
+object CoverCache {
+    private val cache = object : LruCache<Long, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: Long, value: Bitmap): Int = value.byteCount
+    }
+    fun get(id: Long): Bitmap? = cache.get(id)
+    fun put(id: Long, b: Bitmap) { cache.put(id, b) }
+    fun remove(id: Long) { cache.remove(id) }
+}
+
+class BookStore(private val ctx: Context) {
+    private val prefs = ctx.getSharedPreferences("shelf", Context.MODE_PRIVATE)
+    private val booksDir = File(ctx.filesDir, "books").apply { mkdirs() }
+    private val coversDir = File(ctx.filesDir, "covers").apply { mkdirs() }
+    private var lastId = 0L
+
+    // Progress changes on every page turn, so they are written a moment later and in one go.
+    private val handler = Handler(Looper.getMainLooper())
+    private var pending: List<Book>? = null
+    private val flushTask = Runnable { flush() }
+
+    var epubZoom: Int
+        get() = prefs.getInt("epub_zoom", 100)
+        set(v) { prefs.edit().putInt("epub_zoom", v).apply() }
+
+    var epubTheme: Int
+        get() = prefs.getInt("epub_theme", 0)
+        set(v) { prefs.edit().putInt("epub_theme", v).apply() }
+
+    var keepAwake: Boolean
+        get() = prefs.getBoolean("keep_awake", true)
+        set(v) { prefs.edit().putBoolean("keep_awake", v).apply() }
+
+    var sortMode: Int
+        get() = prefs.getInt("sort_mode", 0)
+        set(v) { prefs.edit().putInt("sort_mode", v).apply() }
+
+    fun fileOf(b: Book) = File(booksDir, b.file)
+    fun coverOf(b: Book) = File(coversDir, "${b.id}.jpg")
+
+    fun load(): List<Book> = try {
+        val arr = JSONArray(prefs.getString("books", "[]") ?: "[]")
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Book(
+                id = o.getLong("id"),
+                title = o.getString("title"),
+                file = o.getString("file"),
+                kind = o.getString("kind"),
+                pages = o.getInt("pages"),
+                last = o.optInt("last", 0),
+                rtl = o.optBoolean("rtl", false),
+                added = o.optLong("added", 0L),
+                opened = o.optLong("opened", 0L),
+                pos = o.optDouble("pos", 0.0).toFloat(),
+            )
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    /** Writes the list now. Cancels any delayed write, so an older list can never overwrite a newer one. */
+    fun save(list: List<Book>) {
+        pending = null
+        handler.removeCallbacks(flushTask)
+        val arr = JSONArray()
+        list.forEach { b ->
+            arr.put(
+                JSONObject()
+                    .put("id", b.id).put("title", b.title).put("file", b.file).put("kind", b.kind)
+                    .put("pages", b.pages).put("last", b.last).put("rtl", b.rtl)
+                    .put("added", b.added).put("opened", b.opened).put("pos", b.pos.toDouble())
+            )
+        }
+        prefs.edit().putString("books", arr.toString()).apply()
+    }
+
+    /** Writes the list after a short delay. Later calls replace earlier ones. */
+    fun saveLater(list: List<Book>) {
+        pending = list
+        handler.removeCallbacks(flushTask)
+        handler.postDelayed(flushTask, 800)
+    }
+
+    /** Writes any delayed list right away. Called when the app goes to the background. */
+    fun flush() {
+        val list = pending ?: return
+        save(list)
+    }
+
+    fun displayName(uri: Uri): String? {
+        val q = try {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+        return q ?: uri.lastPathSegment
+    }
+
+    @Synchronized
+    private fun newId(): Long {
+        val n = maxOf(System.currentTimeMillis(), lastId + 1)
+        lastId = n
+        return n
+    }
+
+    /** Copies the file into app storage (so it always opens), reads the page count and saves a cover. */
+    fun importBook(uri: Uri): Book? {
+        val name = displayName(uri) ?: return null
+        val kind = kindFromName(name) ?: return null
+        val id = newId()
+        val fileName = "$id.$kind"
+        val dest = File(booksDir, fileName)
+        try {
+            val input = ctx.contentResolver.openInputStream(uri) ?: return null
+            input.use { src -> dest.outputStream().use { out -> src.copyTo(out, 64 * 1024) } }
+            val source = openSource(dest, kind)
+            if (source == null) {
+                dest.delete()
+                return null
+            }
+            try {
+                if (source.count == 0) {
+                    dest.delete()
+                    return null
+                }
+                val cover = source.cover(360)
+                if (cover != null) {
+                    File(coversDir, "$id.jpg").outputStream().use { cover.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+                }
+                val now = System.currentTimeMillis()
+                val title = source.title?.trim()?.takeIf { it.isNotEmpty() } ?: titleFromFileName(name)
+                return Book(id, title, fileName, kind, source.count, 0, false, now, now)
+            } finally {
+                source.close()
+            }
+        } catch (e: Exception) {
+            dest.delete()
+            return null
+        }
+    }
+
+    fun remove(b: Book) {
+        fileOf(b).delete()
+        coverOf(b).delete()
+        CoverCache.remove(b.id)
+    }
+}
