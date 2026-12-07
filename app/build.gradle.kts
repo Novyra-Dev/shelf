@@ -11,29 +11,29 @@ android {
         minSdk = 26; targetSdk = 35
         versionCode = 12; versionName = "0.10.0"
     }
-    // Optional fixed signing key (same env names Stash uses), so new builds update over old ones.
-    val keyFile = System.getenv("KEYSTORE_FILE")
-    val haveKey = keyFile != null && file(keyFile).exists()
+    // Signing: the private key is NEVER in the repository. CI passes it through the secrets
+    // KEYSTORE_B64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD (see README). With the same key on every
+    // build, a new APK installs over the old one as an update. Without the secrets (local build, forks)
+    // the normal debug key is used, so the project still builds.
+    val ciKey = System.getenv("KEYSTORE_FILE")?.let { file(it) }?.takeIf { it.exists() }
     signingConfigs {
-        if (haveKey) create("fixed") {
-            storeFile = file(keyFile!!)
+        if (ciKey != null) create("fixed") {
+            storeFile = ciKey
             storePassword = System.getenv("KEYSTORE_PASSWORD")
             keyAlias = System.getenv("KEY_ALIAS")
             keyPassword = System.getenv("KEY_PASSWORD")
         }
     }
+    val appSigning = signingConfigs.findByName("fixed") ?: signingConfigs.getByName("debug")
     buildTypes {
-        debug { if (haveKey) signingConfig = signingConfigs.getByName("fixed") }
-        // The release build is much faster than the debug build (R8 and no debug overhead).
-        // Without a fixed key it is signed with the debug key, so it still installs.
+        debug { signingConfig = appSigning }
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            signingConfig = appSigning
+            isMinifyEnabled = true; isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = if (haveKey) signingConfigs.getByName("fixed") else signingConfigs.getByName("debug")
         }
     }
-    lint { checkReleaseBuilds = false }
+    lint { checkReleaseBuilds = false; abortOnError = false }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }

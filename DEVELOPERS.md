@@ -51,11 +51,13 @@ If this policy ever changes, update this file, the CI check in `.github/workflow
 
 ## Build
 
-CI installs Gradle 8.9 (there is no Gradle wrapper in the repo). It runs the unit tests, builds the debug APK and checks that the APK has no `INTERNET` permission.
+CI installs Gradle 8.9 (there is no Gradle wrapper in the repo). It runs the English-only check and the unit tests, builds the debug and release APKs, checks that the APK has no `INTERNET` permission, then publishes the release APK (or the debug APK if release fails) to the GitHub Release `v<versionName>`.
+
+Builds are signed with the key from the secrets `KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`, so new APKs install over old ones. Without them the debug key is used and nothing is published. Never change the key after people installed the app.
 
 ## Speed notes
 
 - Progress is saved a moment after the last page turn (`BookStore.saveLater`) and always when the app goes to the background (`flush`). Everything else is saved at once.
 - Pages are decoded from the archive once (`decodeBytes`), at most two at a time, and never larger than 16 million pixels so they can always be drawn.
 - Neighbouring pages are prefetched 200 ms after a page change, so fast swipes do not decode pages nobody looks at.
-- CI also builds a release APK (R8). It is much faster than the debug APK. If that step fails the debug APK is still delivered.
+- CI also builds a release APK (R8). It is much faster than the debug APK. If that step fails the debug APK is published instead.

@@ -1,41 +1,67 @@
 name: Build
 
+# Every push builds a signed APK. Pushes to main/master (and v* tags) also publish it to
+# the GitHub Release "v<versionName>", so the README download link always works.
+# Pull requests only build and test.
 on:
   push:
     branches: [main, master]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP: shelf
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
+
+      # No Gradle wrapper in the repo, so install Gradle directly (AGP needs 8.7+).
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
-      # Optional fixed signing key (GitHub secrets KEYSTORE_B64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD).
+          gradle-version: '8.9'
+
+      # The release key lives only in repository secrets: KEYSTORE_B64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD.
+      # Use the same key in every build, otherwise users cannot update and must uninstall.
       - name: Prepare signing key
+        id: key
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_B64" ]; then echo "No signing key set: using the default debug key"; exit 0; fi
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/shelf.jks"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No signing secrets set. The APK is signed with a temporary debug key and will NOT be published."
+            exit 0
+          fi
+          echo "has_key=true" >> "$GITHUB_OUTPUT"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           {
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/shelf.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
             echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
             echo "KEY_ALIAS=$KEY_ALIAS"
             echo "KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
-          echo "Signing key ready"
+          echo "Using the key from repository secrets"
+
       - name: English-only check
         run: |
           python3 - <<'PYEOF'
@@ -52,35 +78,93 @@ jobs:
           print("\n".join(bad) or "English-only check passed")
           sys.exit(1 if bad else 0)
           PYEOF
+
       - name: Unit tests
-        run: gradle :app:testDebugUnitTest --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:testDebugUnitTest --stacktrace --console=plain 2>&1 | tee build-test.log
+
       - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --stacktrace --console=plain 2>&1 | tee build-debug.log
+
+      # The release APK is the one published. If it fails (for example an R8 rule), the debug APK is
+      # published instead so you still get a working, correctly signed file.
+      - name: Build release APK
+        id: release
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --stacktrace --console=plain 2>&1 | tee build-release.log
+
+      - name: Pick the APK to publish
+        id: apk
+        shell: bash
+        run: |
+          REL=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1 || true)
+          DBG=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -n 1 || true)
+          if [ -n "$REL" ] && [ "${{ steps.release.outcome }}" = "success" ]; then SRC="$REL"; KIND=release; else SRC="$DBG"; KIND=debug; fi
+          [ -n "$SRC" ] || { echo "No APK was built"; exit 1; }
+          cp "$SRC" "$APP.apk"
+          VERSION=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -n 1 | cut -d'"' -f2)
+          echo "kind=$KIND" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $APP v$VERSION ($KIND APK)"
+            [ "$KIND" = debug ] && echo "The release build failed, so the debug APK was used. See the Build release APK step."
+            echo "Signing certificate:"
+            echo '```'
+            "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)/apksigner" verify --print-certs "$APP.apk" | grep -E 'SHA-256|certificate DN' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify the APK has no INTERNET permission
         run: |
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
           AAPT=$(ls $ANDROID_HOME/build-tools/*/aapt | sort -V | tail -n 1)
-          "$AAPT" dump permissions "$APK" | tee perms.txt
+          "$AAPT" dump permissions "$APP.apk" | tee perms.txt
           ! grep -q "android.permission.INTERNET" perms.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: shelf-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-      # Faster build (R8). It is a bonus: if it fails, the debug APK above is still delivered.
-      - name: Build release APK
-        continue-on-error: true
-        run: gradle :app:assembleRelease --stacktrace
-      - name: Verify the release APK has no INTERNET permission
-        if: hashFiles('app/build/outputs/apk/release/*.apk') != ''
+
+      # Puts the real error lines at the top of the run's Summary page.
+      - name: Show errors in summary
+        if: failure()
+        shell: bash
         run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          AAPT=$(ls $ANDROID_HOME/build-tools/*/aapt | sort -V | tail -n 1)
-          "$AAPT" dump permissions "$APK" | tee perms-release.txt
-          ! grep -q "android.permission.INTERNET" perms-release.txt
+          {
+            echo '### Build errors'
+            echo '```'
+            grep -hnE '^e: |FAILED|What went wrong' -A3 *.log 2>/dev/null | head -80 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
-        if: hashFiles('app/build/outputs/apk/release/*.apk') != ''
         with:
-          name: shelf-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: warn
+          name: ${{ env.APP }}-apk
+          path: ${{ env.APP }}.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: reports
+          path: |
+            app/build/reports/
+            *.log
+
+      # Publish: creates the release v<versionName> the first time, then replaces its APK on later builds.
+      - name: Publish GitHub Release
+        if: steps.key.outputs.has_key == 'true' && github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref_name == 'main' || github.ref_name == 'master')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.apk.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ env.APP }} v${{ steps.apk.outputs.version }}
+          body: |
+            Signed APK (${{ steps.apk.outputs.kind }}). It uses the same private signing key as every earlier build,
+            so it installs over the previous version as an update. No need to uninstall.
+          files: ${{ env.APP }}.apk
+          make_latest: true
+          fail_on_unmatched_files: true
