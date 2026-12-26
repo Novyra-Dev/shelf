@@ -11,6 +11,11 @@ An offline reader for manga, comics, PDFs and books. It has no network permissio
 - Series: put the volumes of one comic or book in a single series. The library shows one tile per series, and tapping it opens its volumes in order. Long-press a book and choose Add to series, or use the menu at the top right and choose Group volumes by name to group titles like "One Piece 01" and "One Piece 02" at once. Long-press a series to rename or ungroup it.
 - Filter the library by type (Comics, PDF, Books) with the chips under the search box.
 - Long-press a book to mark it as read or unread, see its details (type, pages or chapters, size, dates, progress), rename or delete it. Covers show the reading percentage, and a Done badge when a book is finished.
+- Library backup (Settings): save the library and reading progress to a JSON file, and restore them later. Book files are not included, so restore matches books by title and kind.
+- Books: a fourth theme, Auto, uses the dark theme from 20:00 to 06:00 and the light theme at other times.
+- Comics and PDF: choose Slide (animated page turns) or Instant in Settings.
+- Shelves: make your own shelves (for example "Reading now" or "Later") from the long-press menu, and filter the library by a shelf with the chips.
+- Reading stats (Settings): pages or chapters turned in the last 7 days, and the number of finished books. Stored only on the device.
 - Settings: default reading direction for new comics (right to left suits manga), swapped tap zones, screen on, and the book theme.
 - Add files with the + button, or open a file from another app with Shelf. Files are copied into the app, so they always open.
 - Reading by swipe, or by tapping the left or right edge. Tap the centre for controls. Pinch or double-tap to zoom.
@@ -19,7 +24,7 @@ An offline reader for manga, comics, PDFs and books. It has no network permissio
 
 ## Limitations
 - CBR supports RAR 4 only. RAR 5 and password-protected archives cannot be added.
-- A gzip-compressed tar opens more slowly, because a page can only be found by unpacking the archive from the start. Other tar compression (bzip2, xz) is not supported.
+- A gzip-compressed tar (CBT.GZ, TAR.GZ, TGZ) is unpacked when it is added, so it takes up roughly its full uncompressed size on the device. Other tar compression (bzip2, xz) is not supported.
 - An FB2.ZIP must hold an .fb2 file. Only the first one is read.
 - TXT is decoded as UTF-8, UTF-16, windows-1256 or windows-1252.
 - The app is English only for now.

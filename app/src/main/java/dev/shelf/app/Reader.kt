@@ -155,7 +155,9 @@ private fun ReaderContent(
     fun step(visualDir: Int) {
         val delta = if (book.rtl) -visualDir else visualDir
         val target = (pager.currentPage + delta).coerceIn(0, maxOf(count - 1, 0))
-        scope.launch { pager.animateScrollToPage(target) }
+        scope.launch {
+            if (store.pageTurn == 1) pager.scrollToPage(target) else pager.animateScrollToPage(target)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {

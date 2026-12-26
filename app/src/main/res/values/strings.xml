@@ -74,4 +74,23 @@
     <string name="series_volumes">Volumes: %1$d</string>
     <string name="series_volumes_read">Volumes: %1$d (%2$d read)</string>
     <string name="detail_series">Series: %1$s</string>
+    <string name="backup_title">Library backup</string>
+    <string name="backup_hint">Save your library and reading progress to a file, or restore them from one. Book files are not included.</string>
+    <string name="backup_export">Save backup</string>
+    <string name="backup_import">Restore from backup</string>
+    <string name="backup_saved">Backup saved.</string>
+    <string name="backup_restored_fmt">Restored progress for %1$d books.</string>
+    <string name="backup_failed">Could not complete the backup. Check that the file is a Shelf backup.</string>
+    <string name="theme_auto">Auto (dark at night)</string>
+    <string name="page_turn">Page turn</string>
+    <string name="page_turn_slide">Slide</string>
+    <string name="page_turn_instant">Instant</string>
+    <string name="shelves_menu">Shelves</string>
+    <string name="shelves_title">Shelves</string>
+    <string name="shelf_new">New shelf name</string>
+    <string name="shelf_add">Create shelf and add this book</string>
+    <string name="shelf_done">Done</string>
+    <string name="stats_title">Reading stats</string>
+    <string name="stats_week">Pages or chapters, last 7 days: %1$d</string>
+    <string name="stats_finished">Finished books: %1$d</string>
 </resources>

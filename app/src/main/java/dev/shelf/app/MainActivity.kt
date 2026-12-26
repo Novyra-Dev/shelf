@@ -141,6 +141,8 @@ fun ShelfApp(store: BookStore, incoming: MutableState<List<Uri>>) {
             book = current,
             store = store,
             onProgress = { p, pos ->
+                val before = books.firstOrNull { it.id == current.id }?.last ?: p
+                store.recordProgress(before, p)
                 commit(
                     books.map { if (it.id == current.id) it.copy(last = p, pos = pos, opened = System.currentTimeMillis()) else it },
                     now = false,
@@ -153,7 +155,7 @@ fun ShelfApp(store: BookStore, incoming: MutableState<List<Uri>>) {
             },
         )
     } else if (showSettings) {
-        SettingsScreen(store = store, onBack = { showSettings = false })
+        SettingsScreen(store = store, onBack = { showSettings = false }, onBooksChanged = { commit(it) })
     } else {
         LibraryScreen(
             books = books,

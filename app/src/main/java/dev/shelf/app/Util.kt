@@ -4,6 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.util.Calendar
 import java.util.Locale
 
 private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
@@ -99,11 +100,17 @@ fun resolvePath(baseDir: String, rel: String): String {
     return parts.joinToString("/")
 }
 
-/** Colors as hex strings: background, text, link. 0 = light, 1 = sepia, 2 = dark. */
-fun epubPalette(theme: Int): Triple<String, String, String> = when (theme) {
-    1 -> Triple("#F4ECD8", "#5B4636", "#8A5A2B")
-    2 -> Triple("#121212", "#D8D8D8", "#8AB4F8")
-    else -> Triple("#FFFFFF", "#1A1A1A", "#1A5FB4")
+/**
+ * Colors as hex strings: background, text, link.
+ * 0 = light, 1 = sepia, 2 = dark, 3 = auto: dark between 20:00 and 06:00 local time, light otherwise.
+ */
+fun epubPalette(theme: Int, hour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): Triple<String, String, String> {
+    val resolved = if (theme == 3) (if (hour >= 20 || hour < 6) 2 else 0) else theme
+    return when (resolved) {
+        1 -> Triple("#F4ECD8", "#5B4636", "#8A5A2B")
+        2 -> Triple("#121212", "#D8D8D8", "#8AB4F8")
+        else -> Triple("#FFFFFF", "#1A1A1A", "#1A5FB4")
+    }
 }
 
 fun epubCss(theme: Int): String {

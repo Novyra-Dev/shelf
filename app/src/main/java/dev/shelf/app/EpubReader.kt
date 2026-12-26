@@ -229,12 +229,13 @@ fun EpubContent(
                         TextButton(onClick = { zoom = (zoom + 10).coerceIn(60, 220); store.epubZoom = zoom }) {
                             Text(stringResource(R.string.text_larger), color = Color.White)
                         }
-                        TextButton(onClick = { theme = (theme + 1) % 3; store.epubTheme = theme }) {
+                        TextButton(onClick = { theme = (theme + 1) % 4; store.epubTheme = theme }) {
                             Text(
                                 stringResource(
                                     when (theme) {
                                         1 -> R.string.theme_sepia
                                         2 -> R.string.theme_dark
+                                        3 -> R.string.theme_auto
                                         else -> R.string.theme_light
                                     },
                                 ),

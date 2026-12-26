@@ -183,6 +183,31 @@ class SevenZSource(file: File) : PageSource {
     }
 }
 
+/**
+ * A gzip-compressed tar is unpacked once, when it is added, so that every page can be read without
+ * decompressing the archive from the start. The result is a plain tar of the same book. If anything
+ * fails, the original file is kept and the reader still works, just more slowly.
+ */
+private fun unpackGzipTar(file: File) {
+    if (!isGzipSignature(headBytes(file))) return
+    val tmp = File(file.parentFile, file.name + ".unpacked")
+    val original = File(file.parentFile, file.name + ".gz")
+    try {
+        GZIPInputStream(BufferedInputStream(file.inputStream(), 64 * 1024), 64 * 1024).use { gz ->
+            tmp.outputStream().use { out -> gz.copyTo(out, 64 * 1024) }
+        }
+        if (!file.renameTo(original)) { tmp.delete(); return }
+        if (tmp.renameTo(file)) {
+            original.delete()
+        } else {
+            original.renameTo(file)
+            tmp.delete()
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+    }
+}
+
 /** Opens a tar stream. A gzip-compressed tar (CBT.GZ, TAR.GZ, TGZ) is found by its signature and unpacked on the fly. */
 private fun openTar(file: File): TarArchiveInputStream {
     val gz = isGzipSignature(headBytes(file))
@@ -361,6 +386,11 @@ class BookStore(private val ctx: Context) {
         get() = prefs.getBoolean("swap_taps", false)
         set(v) { prefs.edit().putBoolean("swap_taps", v).apply() }
 
+    /** How comic and PDF pages change on a tap: 0 = slide (animated), 1 = instant. */
+    var pageTurn: Int
+        get() = prefs.getInt("page_turn", 0)
+        set(v) { prefs.edit().putInt("page_turn", v).apply() }
+
     var sortMode: Int
         get() = prefs.getInt("sort_mode", 0)
         set(v) { prefs.edit().putInt("sort_mode", v).apply() }
@@ -407,6 +437,128 @@ class BookStore(private val ctx: Context) {
         prefs.edit().putString("books", arr.toString()).apply()
     }
 
+    /**
+     * A backup of the library and reading progress as JSON. The book files themselves are not included
+     * (they can be large and are already in the app), so a book is matched by its title and kind on restore.
+     */
+    fun backupJson(list: List<Book>): String {
+        val arr = JSONArray()
+        list.forEach { b ->
+            arr.put(
+                JSONObject()
+                    .put("title", b.title).put("kind", b.kind).put("pages", b.pages)
+                    .put("last", b.last).put("pos", b.pos.toDouble()).put("rtl", b.rtl)
+                    .put("added", b.added).put("opened", b.opened).put("series", b.series)
+            )
+        }
+        return JSONObject().put("format", "shelf-backup").put("version", 1).put("books", arr).toString(2)
+    }
+
+    /**
+     * Applies a backup made by [backupJson] to the current list. Only books that are already in the library
+     * are updated: progress, reading direction, dates and series. Returns the new list and how many books matched.
+     * Throws if the text is not a Shelf backup.
+     */
+    fun restoreJson(text: String, list: List<Book>): Pair<List<Book>, Int> {
+        val root = JSONObject(text)
+        require(root.optString("format") == "shelf-backup") { "Not a Shelf backup" }
+        val arr = root.getJSONArray("books")
+        val saved = (0 until arr.length()).map { arr.getJSONObject(it) }
+        var matched = 0
+        val updated = list.map { b ->
+            val o = saved.firstOrNull { it.getString("title") == b.title && it.getString("kind") == b.kind }
+                ?: return@map b
+            matched++
+            b.copy(
+                last = o.optInt("last", b.last),
+                pos = o.optDouble("pos", b.pos.toDouble()).toFloat(),
+                rtl = o.optBoolean("rtl", b.rtl),
+                opened = maxOf(b.opened, o.optLong("opened", 0L)),
+                series = o.optString("series", b.series),
+            )
+        }
+        save(updated)
+        return updated to matched
+    }
+
+    /** Local day number (days since 1970 in the device's time zone). */
+    private fun dayOf(ms: Long): Long =
+        (ms + java.util.TimeZone.getDefault().getOffset(ms)) / 86_400_000L
+
+    private fun statsJson(): JSONObject = try {
+        JSONObject(prefs.getString("stats", "{}") ?: "{}")
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    /** Adds the pages (or EPUB chapters) turned forward today. Kept for 90 days. Going back adds nothing. */
+    fun recordProgress(before: Int, after: Int) {
+        if (after <= before) return
+        val now = System.currentTimeMillis()
+        val today = dayOf(now)
+        val stats = statsJson()
+        val key = today.toString()
+        stats.put(key, stats.optInt(key, 0) + (after - before))
+        stats.keys().asSequence().toList().forEach { k ->
+            if ((k.toLongOrNull() ?: 0L) < today - 90) stats.remove(k)
+        }
+        prefs.edit().putString("stats", stats.toString()).apply()
+    }
+
+    /** Pages or chapters turned in the last seven days, today included. */
+    fun unitsLastWeek(): Int {
+        val stats = statsJson()
+        val today = dayOf(System.currentTimeMillis())
+        var total = 0
+        for (d in today - 6..today) total += stats.optInt(d.toString(), 0)
+        return total
+    }
+
+    /** Shelves: name to the ids of the books on it. A removed book's id is simply ignored. */
+    fun shelves(): Map<String, Set<Long>> {
+        val out = LinkedHashMap<String, Set<Long>>()
+        try {
+            val o = JSONObject(prefs.getString("shelves", "{}") ?: "{}")
+            for (name in o.keys()) {
+                val arr = o.getJSONArray(name)
+                out[name] = (0 until arr.length()).map { arr.getLong(it) }.toSet()
+            }
+        } catch (e: Exception) {
+            // A damaged value is treated as no shelves.
+        }
+        return out
+    }
+
+    private fun saveShelves(map: Map<String, Set<Long>>) {
+        val o = JSONObject()
+        map.forEach { (name, ids) -> o.put(name, JSONArray(ids.toList())) }
+        prefs.edit().putString("shelves", o.toString()).apply()
+    }
+
+    /** Creates a shelf, or keeps the one with this name. Returns its trimmed name, or null when the name is empty. */
+    fun addShelf(name: String): String? {
+        val n = name.trim().take(40)
+        if (n.isEmpty()) return null
+        val map = shelves().toMutableMap()
+        if (!map.containsKey(n)) {
+            map[n] = emptySet()
+            saveShelves(map)
+        }
+        return n
+    }
+
+    fun deleteShelf(name: String) {
+        val map = shelves().toMutableMap()
+        if (map.remove(name) != null) saveShelves(map)
+    }
+
+    fun setOnShelf(bookId: Long, name: String, on: Boolean) {
+        val map = shelves().toMutableMap()
+        val ids = map[name] ?: return
+        map[name] = if (on) ids + bookId else ids - bookId
+        saveShelves(map)
+    }
+
     /** Writes the list after a short delay. Later calls replace earlier ones. */
     fun saveLater(list: List<Book>) {
         pending = list
@@ -448,6 +600,7 @@ class BookStore(private val ctx: Context) {
         try {
             val input = ctx.contentResolver.openInputStream(uri) ?: return null
             input.use { src -> dest.outputStream().use { out -> src.copyTo(out, 64 * 1024) } }
+            if (kind == "cbt") unpackGzipTar(dest)
             val source = openSource(dest, kind)
             if (source == null) {
                 dest.delete()

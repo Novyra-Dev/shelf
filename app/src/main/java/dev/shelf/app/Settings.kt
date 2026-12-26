@@ -20,8 +20,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,13 +39,44 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(store: BookStore, onBack: () -> Unit) {
+fun SettingsScreen(store: BookStore, onBack: () -> Unit, onBooksChanged: (List<Book>) -> Unit = {}) {
     BackHandler(onBack = onBack)
     val ctx = LocalContext.current
     var awake by remember { mutableStateOf(store.keepAwake) }
     var theme by remember { mutableStateOf(store.epubTheme) }
     var defaultRtl by remember { mutableStateOf(store.defaultRtl) }
     var swapTaps by remember { mutableStateOf(store.swapTaps) }
+    var backupStatus by remember { mutableStateOf("") }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            backupStatus = try {
+                store.flush()
+                val text = store.backupJson(store.load())
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                ctx.getString(R.string.backup_saved)
+            } catch (e: Exception) {
+                ctx.getString(R.string.backup_failed)
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            backupStatus = try {
+                store.flush()
+                val text = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    ?: throw IllegalStateException("empty")
+                val (updated, matched) = store.restoreJson(text, store.load())
+                onBooksChanged(updated)
+                ctx.getString(R.string.backup_restored_fmt, matched)
+            } catch (e: Exception) {
+                ctx.getString(R.string.backup_failed)
+            }
+        }
+    }
     val version = remember {
         try {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
@@ -104,6 +138,26 @@ fun SettingsScreen(store: BookStore, onBack: () -> Unit) {
                     Switch(checked = swapTaps, onCheckedChange = { swapTaps = it; store.swapTaps = it })
                 }
 
+                var pageTurn by remember { mutableStateOf(store.pageTurn) }
+                Text(
+                    stringResource(R.string.page_turn),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+                listOf(0 to R.string.page_turn_slide, 1 to R.string.page_turn_instant).forEach { (v, res) ->
+                    Row(
+                        Modifier.fillMaxWidth().selectable(
+                            selected = pageTurn == v,
+                            onClick = { pageTurn = v; store.pageTurn = v },
+                            role = Role.RadioButton,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = pageTurn == v, onClick = null, modifier = Modifier.padding(12.dp))
+                        Text(stringResource(res))
+                    }
+                }
+
                 Text(
                     stringResource(R.string.default_direction),
                     style = MaterialTheme.typography.bodyLarge,
@@ -128,7 +182,7 @@ fun SettingsScreen(store: BookStore, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(top = 12.dp),
                 )
-                listOf(R.string.theme_light, R.string.theme_sepia, R.string.theme_dark).forEachIndexed { i, res ->
+                listOf(R.string.theme_light, R.string.theme_sepia, R.string.theme_dark, R.string.theme_auto).forEachIndexed { i, res ->
                     Row(
                         Modifier.fillMaxWidth().selectable(
                             selected = theme == i,
@@ -143,6 +197,49 @@ fun SettingsScreen(store: BookStore, onBack: () -> Unit) {
                 }
 
                 HorizontalDivider(Modifier.padding(vertical = 16.dp))
+                Text(
+                    stringResource(R.string.stats_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+                Text(
+                    stringResource(R.string.stats_week, store.unitsLastWeek()),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Text(
+                    stringResource(R.string.stats_finished, store.load().count { isFinished(it.last, it.pages) }),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text(
+                    stringResource(R.string.backup_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    stringResource(R.string.backup_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    TextButton(onClick = { exportLauncher.launch("shelf-backup.json") }) {
+                        Text(stringResource(R.string.backup_export))
+                    }
+                    TextButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) {
+                        Text(stringResource(R.string.backup_import))
+                    }
+                }
+                if (backupStatus.isNotEmpty()) {
+                    Text(
+                        backupStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
                 Text(
                     stringResource(R.string.about),
                     style = MaterialTheme.typography.titleSmall,

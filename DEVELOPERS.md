@@ -61,3 +61,22 @@ Builds are signed with the key from the secrets `KEYSTORE_B64`, `KEYSTORE_PASSWO
 - Pages are decoded from the archive once (`decodeBytes`), at most two at a time, and never larger than 16 million pixels so they can always be drawn.
 - Neighbouring pages are prefetched 200 ms after a page change, so fast swipes do not decode pages nobody looks at.
 - CI also builds a release APK (R8). It is much faster than the debug APK. If that step fails the debug APK is published instead.
+
+## Library backup
+
+- `BookStore.backupJson` writes `{"format":"shelf-backup","version":1,"books":[...]}`: title, kind, pages, last, pos, rtl, added, opened and series. The book files are not included.
+- `BookStore.restoreJson` updates only books already in the library, matched by title and kind. It never adds or deletes books. Keep the `format` and `version` fields if the shape changes.
+- The Settings screen uses the system file picker (`CreateDocument` and `OpenDocument`), so the app still needs no storage or network permission.
+- A gzip tar (CBT.GZ, TAR.GZ, TGZ) is unpacked to a plain tar once, in `importBook` (`unpackGzipTar`), so `TarSource` reads it quickly. Existing gzip books imported before this change still open the old, slower way. `openTar` still handles gzip so they keep working.
+
+## Reading options
+
+- `epubPalette(theme, hour)` resolves theme 3 (Auto) to dark between 20:00 and 06:00 local time. The hour is a parameter so it can be tested.
+- `BookStore.pageTurn`: 0 = animated slide, 1 = instant. Used by the comic and PDF tap handler in `ReaderContent`.
+
+## Stats and shelves
+
+- `BookStore.recordProgress(before, after)` adds forward progress to today's count (local day, kept 90 days). It is called from the reader's progress callback in `MainActivity`. Mark as read or unread does not count.
+- `BookStore.unitsLastWeek()` sums the last seven days. Finished books are counted live with `isFinished`, not stored.
+- Shelves are kept in preferences as `{name: [bookIds]}`, not on `Book`, so the `Book` data and backup format are unchanged. Removing a book leaves its id in a shelf; it is ignored when the shelf is shown.
+

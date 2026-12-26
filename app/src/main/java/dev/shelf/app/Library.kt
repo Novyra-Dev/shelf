@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -36,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -57,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -96,6 +99,9 @@ fun LibraryScreen(
     var seriesMenuFor by remember { mutableStateOf<String?>(null) }
     var renameSeries by remember { mutableStateOf<String?>(null) }
     var group by rememberSaveable { mutableStateOf(-1) }
+    var shelfFor by remember { mutableStateOf<Book?>(null) }
+    var shelfMap by remember(books) { mutableStateOf(store.shelves()) }
+    var shelf by rememberSaveable { mutableStateOf<String?>(null) }
 
     // The open series, or null when it is gone (all its books were deleted or ungrouped).
     val inSeries = series?.takeIf { s -> books.any { it.series == s } }
@@ -105,9 +111,11 @@ fun LibraryScreen(
     val present = remember(books) { books.map { kindGroup(it.kind) }.toSet() }
     val active = if (group in present) group else -1
 
-    val tiles = remember(books, query, sort, active, inSeries) {
+    val tiles = remember(books, query, sort, active, inSeries, shelf, shelfMap) {
         val q = query.trim()
+        val members = shelf?.let { shelfMap[it] }
         val f = books.filter {
+            (members == null || inSeries != null || it.id in members) &&
             (inSeries != null || active < 0 || kindGroup(it.kind) == active) &&
                 (q.isEmpty() || it.title.contains(q, ignoreCase = true) || it.series.contains(q, ignoreCase = true))
         }
@@ -232,11 +240,25 @@ fun LibraryScreen(
                             }
                     }
                 }
+                if (inSeries == null && shelfMap.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        shelfMap.keys.forEach { name ->
+                            FilterChip(
+                                selected = shelf == name,
+                                onClick = { shelf = if (shelf == name) null else name },
+                                label = { Text(name) },
+                            )
+                        }
+                    }
+                }
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(112.dp),
-                    contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 88.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    columns = GridCells.Adaptive(120.dp),
+                    contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(tiles, key = { it.key }) { t ->
@@ -279,6 +301,51 @@ fun LibraryScreen(
         }
     }
 
+    shelfFor?.let { b ->
+        var newName by remember(b.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { shelfFor = null },
+            title = { Text(stringResource(R.string.shelves_title)) },
+            text = {
+                Column {
+                    shelfMap.keys.forEach { name ->
+                        val on = b.id in shelfMap[name].orEmpty()
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = on,
+                                onCheckedChange = { v ->
+                                    store.setOnShelf(b.id, name, v)
+                                    shelfMap = store.shelves()
+                                },
+                            )
+                            Text(name, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                store.deleteShelf(name)
+                                shelfMap = store.shelves()
+                                if (shelf == name) shelf = null
+                            }) { Text(stringResource(R.string.delete)) }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.shelf_new)) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    )
+                    TextButton(
+                        onClick = {
+                            store.addShelf(newName)?.let { created -> store.setOnShelf(b.id, created, true) }
+                            shelfMap = store.shelves()
+                            newName = ""
+                        },
+                        enabled = newName.isNotBlank(),
+                    ) { Text(stringResource(R.string.shelf_add)) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { shelfFor = null }) { Text(stringResource(R.string.shelf_done)) } },
+        )
+    }
     menuFor?.let { b ->
         AlertDialog(
             onDismissRequest = { menuFor = null },
@@ -299,6 +366,7 @@ fun LibraryScreen(
                             Text(stringResource(R.string.remove_from_series))
                         }
                     }
+                    TextButton(onClick = { shelfFor = b; menuFor = null }) { Text(stringResource(R.string.shelves_menu)) }
                     TextButton(onClick = { detailsFor = b; menuFor = null }) { Text(stringResource(R.string.details)) }
                     TextButton(onClick = { renameFor = b; menuFor = null }) { Text(stringResource(R.string.rename)) }
                     TextButton(onClick = { deleteFor = b; menuFor = null }) { Text(stringResource(R.string.delete)) }
@@ -465,7 +533,11 @@ private fun Cover(book: Book, store: BookStore) {
         Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(book.kind.uppercase(), style = MaterialTheme.typography.titleMedium)
+            Text(
+                book.kind.uppercase(),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -489,7 +561,8 @@ private fun TileCard(
         Box(
             Modifier.fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(8.dp))
+                .shadow(4.dp, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
             Cover(cover, store)
@@ -500,14 +573,16 @@ private fun TileCard(
                     color = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.align(Alignment.TopEnd)
                         .padding(4.dp)
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
             if (progress > 0f) {
                 LinearProgressIndicator(
                     progress = { progress },
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                 )
             }
         }
@@ -515,16 +590,18 @@ private fun TileCard(
             title,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(top = 4.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(top = 8.dp),
         )
         if (subtitle != null) {
             Text(
                 subtitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
     }
