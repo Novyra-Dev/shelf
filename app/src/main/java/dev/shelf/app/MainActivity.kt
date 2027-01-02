@@ -1,5 +1,11 @@
 package dev.shelf.app
 
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Column
+import androidx.activity.compose.BackHandler
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -54,6 +60,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        val turn = VolumeKeys.turn
+        val d = when (keyCode) {
+            android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> 1
+            android.view.KeyEvent.KEYCODE_VOLUME_UP -> -1
+            else -> 0
+        }
+        if (turn == null || d == 0) return super.onKeyDown(keyCode, event)
+        if (event.repeatCount == 0) turn(d)
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        val volume = keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP
+        return (volume && VolumeKeys.turn != null) || super.onKeyUp(keyCode, event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         collectIntent(intent)
@@ -71,18 +94,6 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun ShelfTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val ctx = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
-    }
-    MaterialTheme(colorScheme = scheme, content = content)
-}
-
-@Composable
 fun ShelfApp(store: BookStore, incoming: MutableState<List<Uri>>) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -90,6 +101,13 @@ fun ShelfApp(store: BookStore, incoming: MutableState<List<Uri>>) {
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var importing by remember { mutableStateOf(0) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var inLibrary by rememberSaveable { mutableStateOf(false) }
+    var startGroup by rememberSaveable { mutableStateOf(-1) }
+    var startShelf by rememberSaveable { mutableStateOf<String?>(null) }
+    var startSearch by rememberSaveable { mutableStateOf(false) }
+    var visit by rememberSaveable { mutableStateOf(0) }
+    // Keeps scroll position and filters while a book or the settings are open.
+    val pages = rememberSaveableStateHolder()
     // The series open in the library. It lives here so it is still open after leaving a book.
     var openSeries by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -157,6 +175,29 @@ fun ShelfApp(store: BookStore, incoming: MutableState<List<Uri>>) {
     } else if (showSettings) {
         SettingsScreen(store = store, onBack = { showSettings = false }, onBooksChanged = { commit(it) })
     } else {
+        fun openBook(b: Book) {
+            commit(books.map { if (it.id == b.id) it.copy(opened = System.currentTimeMillis()) else it }, now = false)
+            openId = b.id
+        }
+        fun browse(group: Int, shelf: String?, series: String?, search: Boolean = false) {
+            startGroup = group
+            startShelf = shelf
+            startSearch = search
+            openSeries = series
+            visit++
+            inLibrary = true
+        }
+        fun goHome() {
+            openSeries = null
+            inLibrary = false
+        }
+        val add = { picker.launch(arrayOf("*/*")) }
+        BackHandler(enabled = inLibrary) { goHome() }
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars)) {
+                    pages.SaveableStateProvider(if (inLibrary) "library$visit" else "home") {
+                        if (inLibrary) {
         LibraryScreen(
             books = books,
             store = store,
@@ -197,6 +238,31 @@ fun ShelfApp(store: BookStore, incoming: MutableState<List<Uri>>) {
                 store.remove(b)
                 commit(books.filter { it.id != b.id })
             },
+            initialGroup = startGroup,
+            initialShelf = startShelf,
+            focusSearch = startSearch,
         )
+                        } else {
+                            HomeScreen(
+                                books = books,
+                                store = store,
+                                importing = importing > 0,
+                                onAdd = add,
+                                onSettings = { showSettings = true },
+                                onOpen = ::openBook,
+                                onBrowse = { g, shelf, series -> browse(g, shelf, series) },
+                            )
+                        }
+                    }
+                }
+                FloatingBar(
+                    books = books,
+                    store = store,
+                    onHome = { goHome() },
+                    onOpen = ::openBook,
+                    onSearch = { browse(-1, null, null, search = true) },
+                )
+            }
+        }
     }
 }

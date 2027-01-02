@@ -118,6 +118,17 @@ fun EpubContent(
         chapter = target
     }
 
+    val web = remember { arrayOfNulls<WebView>(1) }
+    VolumePaging { d ->
+        val w = web[0]
+        if (w != null && w.canScrollVertically(d)) {
+            w.scrollBy(0, (d * w.height * 0.9f).toInt())
+        } else if (chapter + d in 0 until count) {
+            goTo(chapter + d)
+            if (d < 0) pendingRestore[0] = 1f
+        }
+    }
+
     LaunchedEffect(chapter) { progressCb(chapter, lastRatio[0]) }
     DisposableEffect(Unit) { onDispose { progressCb(chapter, lastRatio[0]) } }
 
@@ -127,6 +138,7 @@ fun EpubContent(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    web[0] = this
                     // Book content is untrusted: no scripts, no file access, and the network is blocked below.
                     settings.javaScriptEnabled = false
                     settings.allowFileAccess = false
@@ -271,6 +283,17 @@ fun EpubContent(
                             }
                         }
                         Text(stringResource(R.string.chapter_of, chapter + 1, count))
+                        ReaderTools(book.id, chapter, { lastRatio[0] }, true) { p, r ->
+                            if (p != chapter) {
+                                goTo(p)
+                                pendingRestore[0] = r
+                            } else {
+                                web[0]?.let { w ->
+                                    val range = w.contentHeight * w.resources.displayMetrics.density - w.height
+                                    w.scrollTo(0, (r * range).toInt().coerceAtLeast(0))
+                                }
+                            }
+                        }
                         AwakeButton(awake) { awake = it; store.keepAwake = it }
                     }
                 }

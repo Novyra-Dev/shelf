@@ -17,6 +17,8 @@ An offline reader for manga, comics, PDFs and books. It has no network permissio
 - Shelves: make your own shelves (for example "Reading now" or "Later") from the long-press menu, and filter the library by a shelf with the chips.
 - Reading stats (Settings): pages or chapters turned in the last 7 days, and the number of finished books. Stored only on the device.
 - Settings: default reading direction for new comics (right to left suits manga), swapped tap zones, screen on, and the book theme.
+- Bookmarks, volume-key page turning, a night filter (dimming and warm light) and rotation lock in the reader.
+- Comics and PDF show two pages side by side in landscape (can be turned off).
 - Add files with the + button, or open a file from another app with Shelf. Files are copied into the app, so they always open.
 - Reading by swipe, or by tapping the left or right edge. Tap the centre for controls. Pinch or double-tap to zoom.
 - The last page (or chapter and scroll position for books) is saved automatically.

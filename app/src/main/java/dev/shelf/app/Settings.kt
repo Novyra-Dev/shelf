@@ -101,6 +101,27 @@ fun SettingsScreen(store: BookStore, onBack: () -> Unit, onBooksChanged: (List<B
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
+                val themes = LocalThemeControl.current
+                Text(
+                    stringResource(R.string.app_theme),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                AppTheme.entries.forEach { option ->
+                    Row(
+                        Modifier.fillMaxWidth().selectable(
+                            selected = themes.current == option,
+                            onClick = { themes.select(option) },
+                            role = Role.RadioButton,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = themes.current == option, onClick = null, modifier = Modifier.padding(12.dp))
+                        Text(stringResource(option.label))
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
                 Text(
                     stringResource(R.string.reading),
                     style = MaterialTheme.typography.titleSmall,

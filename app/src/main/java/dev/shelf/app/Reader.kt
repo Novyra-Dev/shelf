@@ -1,9 +1,12 @@
 package dev.shelf.app
 
+import android.content.res.Configuration
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -25,7 +28,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -101,6 +104,10 @@ fun ReaderScreen(
         if (s == null) failed = true else source = s
     }
     DisposableEffect(book.id) { onDispose { source?.close() } }
+    val context = LocalContext.current
+    val look = remember { ReaderLook(context) }
+    CompositionLocalProvider(LocalLook provides look) {
+    RotationLock()
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         val s = source
         when {
@@ -109,6 +116,8 @@ fun ReaderScreen(
             failed -> Text(stringResource(R.string.open_failed), color = Color.White)
             else -> CircularProgressIndicator()
         }
+        NightOverlay()
+    }
     }
 }
 
@@ -126,7 +135,20 @@ private fun ReaderContent(
         PageLoader(source, minOf(maxOf(metrics.widthPixels, metrics.heightPixels), 1600))
     }
     val count = source.count
-    val pager = rememberPagerState(initialPage = book.last.coerceIn(0, maxOf(count - 1, 0))) { count }
+    val look = LocalLook.current
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val two = landscape && look.spread
+    // The cover stands alone, then pages pair up: 1-2, 3-4, and so on.
+    fun spreadOf(page: Int) = if (two) (page + 1) / 2 else page
+    fun firstOf(spread: Int) = if (two) maxOf(spread * 2 - 1, 0) else spread
+    fun pagesOf(spread: Int): List<Int> {
+        val first = firstOf(spread)
+        return if (two && first > 0 && first + 1 < count) listOf(first, first + 1) else listOf(first)
+    }
+    val spreads = if (two && count > 0) count / 2 + 1 else count
+    val pager = remember(two, count) {
+        PagerState(currentPage = spreadOf(book.last.coerceIn(0, maxOf(count - 1, 0)))) { spreads }
+    }
     var ui by remember { mutableStateOf(false) }
     var zoomed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -140,25 +162,27 @@ private fun ReaderContent(
     // Save progress and warm the neighbouring pages.
     LaunchedEffect(pager) {
         snapshotFlow { pager.currentPage }.collectLatest { p ->
-            progressCb(p, 0f)
+            progressCb(pagesOf(p).last(), 0f)
             zoomed = false
             // Wait a moment, so fast swipes and slider drags do not decode pages nobody looks at.
             delay(200)
             coroutineScope {
-                launch { loader.get(p + 1) }
-                launch { loader.get(p - 1) }
-                launch { loader.get(p + 2) }
+                val first = firstOf(p)
+                val next = pagesOf(p).last() + 1
+                listOf(next, next + 1, first - 1).filter { it in 0 until count }.forEach { launch { loader.get(it) } }
             }
         }
     }
 
     fun step(visualDir: Int) {
         val delta = if (book.rtl) -visualDir else visualDir
-        val target = (pager.currentPage + delta).coerceIn(0, maxOf(count - 1, 0))
+        val target = (pager.currentPage + delta).coerceIn(0, maxOf(spreads - 1, 0))
         scope.launch {
             if (store.pageTurn == 1) pager.scrollToPage(target) else pager.animateScrollToPage(target)
         }
     }
+
+    VolumePaging { d -> step(if (book.rtl) -d else d) }
 
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -170,7 +194,8 @@ private fun ReaderContent(
                 key = { it },
             ) { page ->
                 ReaderPage(
-                    index = page,
+                    // Manga puts the earlier page on the right.
+                    indices = if (book.rtl) pagesOf(page).reversed() else pagesOf(page),
                     loader = loader,
                     onZoom = { zoomed = it },
                     onTap = { f ->
@@ -211,19 +236,31 @@ private fun ReaderContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         val cur = pager.currentPage
-                        if (count > 1) {
+                        if (spreads > 1) {
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Slider(
-                                    value = (if (book.rtl) count - 1 - cur else cur).toFloat(),
+                                    value = (if (book.rtl) spreads - 1 - cur else cur).toFloat(),
                                     onValueChange = { v ->
-                                        val t = v.roundToInt().coerceIn(0, count - 1)
-                                        scope.launch { pager.scrollToPage(if (book.rtl) count - 1 - t else t) }
+                                        val t = v.roundToInt().coerceIn(0, spreads - 1)
+                                        scope.launch { pager.scrollToPage(if (book.rtl) spreads - 1 - t else t) }
                                     },
-                                    valueRange = 0f..(count - 1).toFloat(),
+                                    valueRange = 0f..(spreads - 1).toFloat(),
                                 )
                             }
                         }
-                        Text(stringResource(R.string.page_of, cur + 1, count))
+                        val shown = pagesOf(cur)
+                        Text(
+                            if (shown.size == 2) stringResource(R.string.page_pair, shown[0] + 1, shown[1] + 1, count)
+                            else stringResource(R.string.page_of, shown[0] + 1, count),
+                        )
+                        if (landscape) {
+                            TextButton(onClick = { look.spread = !look.spread; look.save() }) {
+                                Text(stringResource(if (look.spread) R.string.spread_two else R.string.spread_one), color = Color.White)
+                            }
+                        }
+                        ReaderTools(book.id, shown.first(), { 0f }, false) { p, _ ->
+                            scope.launch { pager.scrollToPage(spreadOf(p.coerceIn(0, maxOf(count - 1, 0)))) }
+                        }
                         AwakeButton(awake) { awake = it; store.keepAwake = it }
                     }
                 }
@@ -234,12 +271,11 @@ private fun ReaderContent(
 
 @Composable
 private fun ReaderPage(
-    index: Int,
+    indices: List<Int>,
     loader: PageLoader,
     onZoom: (Boolean) -> Unit,
     onTap: (Float) -> Unit,
 ) {
-    val bmp by produceState<Bitmap?>(null, index, loader) { value = loader.get(index) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val isZoomed by remember { derivedStateOf { scale > 1.01f } }
@@ -288,22 +324,37 @@ private fun ReaderPage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val b = bmp
-        if (b == null) {
-            CircularProgressIndicator()
-        } else {
-            val image = remember(b) { b.asImageBitmap() }
-            Image(
-                bitmap = image,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                },
-            )
+        Row(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            },
+        ) {
+            indices.forEachIndexed { slot, index ->
+                val bmp by produceState<Bitmap?>(null, index, loader) { value = loader.get(index) }
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    val b = bmp
+                    if (b == null) {
+                        CircularProgressIndicator()
+                    } else {
+                        val image = remember(b) { b.asImageBitmap() }
+                        Image(
+                            bitmap = image,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            // Paired pages meet in the middle.
+                            alignment = when {
+                                indices.size == 1 -> Alignment.Center
+                                slot == 0 -> Alignment.CenterEnd
+                                else -> Alignment.CenterStart
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
         }
     }
 }

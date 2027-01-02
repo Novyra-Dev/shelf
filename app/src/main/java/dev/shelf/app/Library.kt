@@ -40,6 +40,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -87,7 +90,12 @@ fun LibraryScreen(
     onAutoGroup: () -> Unit,
     onSetRead: (Book, Boolean) -> Unit,
     onDelete: (Book) -> Unit,
+    initialGroup: Int = -1,
+    initialShelf: String? = null,
+    focusSearch: Boolean = false,
 ) {
+    val searchFocus = remember { FocusRequester() }
+    var focused by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var sort by remember { mutableStateOf(store.sortMode) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -98,10 +106,10 @@ fun LibraryScreen(
     var seriesFor by remember { mutableStateOf<Book?>(null) }
     var seriesMenuFor by remember { mutableStateOf<String?>(null) }
     var renameSeries by remember { mutableStateOf<String?>(null) }
-    var group by rememberSaveable { mutableStateOf(-1) }
+    var group by rememberSaveable { mutableStateOf(initialGroup) }
     var shelfFor by remember { mutableStateOf<Book?>(null) }
     var shelfMap by remember(books) { mutableStateOf(store.shelves()) }
-    var shelf by rememberSaveable { mutableStateOf<String?>(null) }
+    var shelf by rememberSaveable { mutableStateOf(initialShelf) }
 
     // The open series, or null when it is gone (all its books were deleted or ungrouped).
     val inSeries = series?.takeIf { s -> books.any { it.series == s } }
@@ -216,8 +224,14 @@ fun LibraryScreen(
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).focusRequester(searchFocus),
                 )
+                LaunchedEffect(Unit) {
+                    if (focusSearch && !focused) {
+                        focused = true
+                        searchFocus.requestFocus()
+                    }
+                }
                 if (inSeries == null && present.size > 1) {
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
@@ -518,7 +532,7 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun Cover(book: Book, store: BookStore) {
+fun Cover(book: Book, store: BookStore) {
     val bmp by produceState<Bitmap?>(CoverCache.get(book.id), book.id) {
         if (value == null) {
             value = withContext(Dispatchers.IO) {

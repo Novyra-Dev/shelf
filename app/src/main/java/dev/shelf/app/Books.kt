@@ -449,6 +449,7 @@ class BookStore(private val ctx: Context) {
                     .put("title", b.title).put("kind", b.kind).put("pages", b.pages)
                     .put("last", b.last).put("pos", b.pos.toDouble()).put("rtl", b.rtl)
                     .put("added", b.added).put("opened", b.opened).put("series", b.series)
+                    .put("marks", JSONArray(marks.getStringSet(b.id.toString(), emptySet())!!.toList()))
             )
         }
         return JSONObject().put("format", "shelf-backup").put("version", 1).put("books", arr).toString(2)
@@ -469,6 +470,12 @@ class BookStore(private val ctx: Context) {
             val o = saved.firstOrNull { it.getString("title") == b.title && it.getString("kind") == b.kind }
                 ?: return@map b
             matched++
+            o.optJSONArray("marks")?.let { a ->
+                val key = b.id.toString()
+                val all = marks.getStringSet(key, emptySet())!!.toMutableSet()
+                for (i in 0 until a.length()) all.add(a.getString(i))
+                marks.edit().putStringSet(key, all).apply()
+            }
             b.copy(
                 last = o.optInt("last", b.last),
                 pos = o.optDouble("pos", b.pos.toDouble()).toFloat(),
@@ -493,7 +500,7 @@ class BookStore(private val ctx: Context) {
 
     /** Adds the pages (or EPUB chapters) turned forward today. Kept for 90 days. Going back adds nothing. */
     fun recordProgress(before: Int, after: Int) {
-        if (after <= before) return
+        if (after <= before || after - before > 2) return // jumps are not reading
         val now = System.currentTimeMillis()
         val today = dayOf(now)
         val stats = statsJson()
@@ -621,13 +628,17 @@ class BookStore(private val ctx: Context) {
             } finally {
                 source.close()
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Includes running out of memory on a very large file.
             dest.delete()
             return null
         }
     }
 
+    private val marks get() = ctx.getSharedPreferences("bookmarks", 0)
+
     fun remove(b: Book) {
+        marks.edit().remove(b.id.toString()).apply()
         fileOf(b).delete()
         coverOf(b).delete()
         CoverCache.remove(b.id)
