@@ -1,6 +1,7 @@
 package dev.shelf.app
 
 import android.app.Activity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -102,6 +103,32 @@ fun HomeScreen(
                 ) { Text(stringResource(R.string.continue_reading)) }
             }
         }
+        item {
+            val kinds = listOf(
+                Triple(-1, R.string.filter_all, R.drawable.ic_all), Triple(0, R.string.filter_comics, R.drawable.ic_comics),
+                Triple(1, R.string.filter_pdf, R.drawable.ic_pdf), Triple(2, R.string.filter_books, R.drawable.ic_books),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                kinds.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        pair.forEach { (group, res, icon) ->
+                            val count = books.count { group < 0 || kindGroup(it.kind) == group }
+                            FilledTonalButton(
+                                onClick = { onBrowse(group, null, null) },
+                                modifier = Modifier.weight(1f).height(64.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                            ) {
+                                Icon(painterResource(icon), null, Modifier.size(24.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(stringResource(res), Modifier.weight(1f), maxLines = 1)
+                                Text("$count", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item { Heading(R.string.continue_reading) }
         item {
             Surface(shape = CardShape, color = MaterialTheme.colorScheme.surface, border = edge, modifier = Modifier.fillMaxWidth()) {
@@ -144,21 +171,6 @@ fun HomeScreen(
                         Tile(name, volumes.size, { onBrowse(-1, null, name) }) {
                             Cover(volumes.minWith { a, b -> naturalCompare(a.title, b.title) }, store)
                         }
-                    }
-                }
-            }
-        }
-        item { Heading(R.string.browse) }
-        item {
-            val kinds = listOf(
-                Triple(-1, R.string.filter_all, "📚"), Triple(0, R.string.filter_comics, "💥"),
-                Triple(1, R.string.filter_pdf, "📄"), Triple(2, R.string.filter_books, "📖"),
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(kinds) { (group, res, emoji) ->
-                    val count = books.count { group < 0 || kindGroup(it.kind) == group }
-                    Tile(stringResource(res), count, { onBrowse(group, null, null) }) {
-                        Text(emoji, style = MaterialTheme.typography.displayMedium)
                     }
                 }
             }

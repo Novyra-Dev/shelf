@@ -9,7 +9,7 @@ android {
     defaultConfig {
         applicationId = "dev.shelf.app"
         minSdk = 26; targetSdk = 35
-        versionCode = 24; versionName = "0.16.2"
+        versionCode = 25; versionName = "0.17.0"
     }
     // Signing: the private key is NEVER in the repository. CI passes it through the secrets
     // KEYSTORE_B64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD (see README). With the same key on every
